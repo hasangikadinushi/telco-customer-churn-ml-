@@ -7,34 +7,32 @@
 ---
 
 ## AI Use Declaration (Level 5: Full AI)
-In accordance with the coursework brief (AI Use Scale, page 10 — *Level 5: Full AI*), generative AI tools supported Python code scaffolding, debugging, chart refinement, and editorial polishing. All experiments were executed locally and in Google Colab by the author; all datasets, outputs, figures, metrics, and fairness diagnostics were independently verified, and the author takes full responsibility for all methodology, code, and findings defended in the viva.
+In accordance with the coursework brief (AI Use Scale, page 10 — *Level 5: Full AI*), generative AI tools supported Python code scaffolding, debugging, chart refinement, and editorial polishing. All experiments were executed locally and verified independently by the author, who takes full academic responsibility for all methodology, code, and findings defended in the viva.
 
 ---
 
 ## Executive Summary
-Subscriber retention is critical in subscription telecommunications, where acquisition costs vastly outweigh retention costs. This study implements a Git-governed binary classification pipeline on the IBM Telco Customer Churn corpus ($N = 7,043$). Following exploratory data analysis (EDA) and data-quality auditing, K-Nearest Neighbors (KNN), Logistic Regression (LR), and Random Forest (RF) models were compared across baseline and 5-fold stratified cross-validated tuned settings. Tuned RF (`class_weight='balanced'`, `max_depth=6`) delivered the highest recall (81.55%), F1-score (0.6256), and ROC-AUC (0.8422, negligibly ahead of Baseline LR at 0.8418), trading off accuracy (74.10%) and precision (50.75%). Ethical auditing identified a 29.6 percentage-point senior-citizen predicted-churn disparity requiring targeted mitigation alongside post-deployment drift monitoring.
+Subscriber retention is pivotal in telecommunications, where acquisition costs vastly exceed retention investments. This study implements a Git-governed, leakage-free binary classification pipeline on the IBM Telco Customer Churn corpus ($N = 7,043$). Following exploratory data analysis (EDA) and auditing, a majority-class `DummyClassifier`, K-Nearest Neighbors (KNN), Logistic Regression (LR), and Random Forest (RF) were benchmarked across baseline and 5-fold stratified CV (`refit='f1'`) tuned settings using `StandardScaler` inside scikit-learn `Pipeline` objects. Tuned RF (`class_weight='balanced'`, `max_depth=10`) led on 5-fold CV F1 (`0.6392 ± 0.0140`), test F1 (`0.6254`), and PR-AUC (`0.6460`), while Tuned LR (`C=0.01`, `class_weight='balanced'`) closely matched CV AUC (`0.8442` vs. `0.8445`) and minimized 10:1 expected churn cost at threshold 0.30 (\$36,650 vs. \$187,000 Dummy baseline). Test-set permutation importance corrected Gini bias, and fairness auditing exposed senior-citizen Equalized Odds gaps requiring mitigation alongside MLOps drift controls.
 
 ---
 
 ## 1. Introduction & Problem Formulation
-In saturated telecommunications markets, subscriber attrition ("churn") severely erodes recurring revenue. Empirical evidence shows acquiring a new customer costs five to twenty-five times more than retaining an existing one (Gallo, 2014). Supervised machine learning enables proactive identification of at-risk accounts prior to cancellation.
+In saturated telecommunications markets, subscriber attrition ("churn") directly erodes recurring revenue. Acquiring a new subscriber costs five to twenty-five times more than retaining an existing one (Gallo, 2014), motivating proactive predictive retention.
 
-Formally, churn prediction is a supervised binary classification problem: given $\mathcal{D} = \{(\mathbf{x}_i, y_i)\}_{i=1}^N$, where $\mathbf{x}_i \in \mathbb{R}^D$ encodes demographic, service, and billing attributes and $y_i \in \{0, 1\}$ denotes retention ($0$) or churn ($1$), we learn $f: \mathbb{R}^D \to \{0, 1\}$. Misclassification costs are asymmetric—missing a churner (False Negative) forfeits lifetime value, whereas contacting a loyal subscriber (False Positive) carries minor outreach cost—necessitating evaluation beyond raw accuracy.
+Formally, churn prediction is supervised binary classification: given $\mathcal{D} = \{(\mathbf{x}_i, y_i)\}_{i=1}^N$ with $\mathbf{x}_i \in \mathbb{R}^D$ (demographic, service, and billing features) and $y_i \in \{0, 1\}$ (retention vs. churn), learn $f: \mathbb{R}^D \to \{0, 1\}$. Misclassification costs are asymmetric—a missed churner (False Negative) forfeits lifetime value, whereas an unnecessary offer (False Positive) carries minor outreach cost—necessitating imbalance-aware and cost-sensitive evaluation beyond accuracy.
 
 ---
 
 ## 2. Corpus Preparation & Exploratory Data Analysis (Task 1)
 
 ### 2.1 Dataset Composition, Data Quality Audit & Feature Types
-The IBM Telco Customer Churn corpus (Blastchar, 2018) contains $N = 7,043$ customers and 21 attributes across demographics, subscribed services, and billing details. Pre-modeling auditing verified:
-
-* **Feature Type Split**: Dropping the arbitrary identifier `customerID` (7,043 unique strings) and isolating target `Churn` leaves 19 predictors: **4 numerical features**—three continuous (`tenure`, `MonthlyCharges`, `TotalCharges`) plus binary integer `SeniorCitizen` (0/1)—and **15 categorical features** (`gender`, `Partner`, `Dependents`, `PhoneService`, `MultipleLines`, `InternetService`, `OnlineSecurity`, `OnlineBackup`, `DeviceProtection`, `TechSupport`, `StreamingTV`, `StreamingMovies`, `Contract`, `PaperlessBilling`, `PaymentMethod`).
-* **Missing Values**: Zero explicit `NaN` values appeared, but `TotalCharges` loaded as text due to 11 hidden blank spaces (`" "`). All 11 records had `tenure = 0` (new accounts prior to first billing); `TotalCharges` was coerced to `float64` and those 11 values were imputed with `0.0`.
-* **Duplicates**: Inspection found **0 exact duplicate rows** across all 21 columns and **22 feature-level duplicates** excluding `customerID`, which were retained as valid distinct subscribers on standard basic plans.
-* **Outliers**: Applying the $1.5 \times \text{IQR}$ rule across `tenure` (0–72 months, median 29), `MonthlyCharges` (\$18.25–\$118.75, median \$70.35), and `TotalCharges` (\$0.00–\$8,684.80, median \$1,394.55) revealed **0 IQR outliers**, though `TotalCharges` is naturally right-skewed.
+The IBM Telco Customer Churn corpus (Blastchar, 2018) contains $N = 7,043$ accounts and 21 attributes across demographics, services, and billing:
+* **Feature Split**: Dropping `customerID` (7,043 unique IDs) and target `Churn` leaves 19 predictors: **4 numerical**—continuous `tenure`, `MonthlyCharges`, `TotalCharges` plus binary `SeniorCitizen`—and **15 categorical** (`gender`, `Partner`, `Dependents`, `PhoneService`, `MultipleLines`, `InternetService`, `OnlineSecurity`, `OnlineBackup`, `DeviceProtection`, `TechSupport`, `StreamingTV`, `StreamingMovies`, `Contract`, `PaperlessBilling`, `PaymentMethod`).
+* **Missing Values**: Zero explicit `NaN` values appeared, but `TotalCharges` loaded as text due to 11 blank spaces (`" "`) where `tenure = 0`; it was coerced to `float64` and imputed with `0.0`.
+* **Duplicates & Outliers**: Auditing found **0 exact duplicates**, **22 feature-level duplicates** excluding `customerID` (retained as valid accounts on identical plans), and **0 outliers** ($1.5 \times \text{IQR}$) across `tenure` (0–72, median 29), `MonthlyCharges` (\$18.25–\$118.75, median \$70.35), and `TotalCharges` (\$0–\$8,684.80, median \$1,394.55; right-skewed).
 
 ### 2.2 Class Distribution & Imbalance
-The target is notably imbalanced: **5,174 retained (73.46%)** versus **1,869 churned (26.54%)** (Figure 1). Predicting the majority class universally yields 73.46% accuracy while catching zero churners, confirming accuracy alone is misleading.
+Target classes are imbalanced: **5,174 retained (73.46%)** versus **1,869 churned (26.54%)** (Figure 1), making naive accuracy deceptive.
 
 ![Figure 1: Target Class Distribution (Customer Churn)](figures/fig1_churn_distribution.png)
 
@@ -42,120 +40,139 @@ The target is notably imbalanced: **5,174 retained (73.46%)** versus **1,869 chu
 
 ![Figure 2: Impact of Contract Structure and Customer Tenure on Churn](figures/fig2_contract_and_tenure_churn.png)
 
-* **Contract & Tenure (Figure 2)**: Month-to-month subscribers churned at **42.71%** (1,655 / 3,875), versus **11.27%** for One-year and **2.83%** for Two-year contracts. Bounded KDE (`cut=0`, 0–72 months) shows churn peaking sharply in months 1–6 before declining steadily with tenure.
+* **Contract & Tenure (Figure 2)**: Month-to-month contracts churned at **42.71%** (1,655/3,875) versus **11.27%** (One-year) and **2.83%** (Two-year). Bounded KDE (`cut=0`, 0–72 months) shows churn peaking in months 1–6 before decaying steadily.
 
 ![Figure 3: Financial and Service-Tier Drivers of Customer Churn](figures/fig3_charges_and_internetservice.png)
 
-* **Pricing & Services (Figure 3)**: Churned accounts had higher median monthly charges (\$79.65 vs. \$64.43). Fiber Optic subscribers churned at **41.89%**, exceeding DSL (**18.96%**) and no-internet users (**7.40%**). Accounts lacking Online Security or Tech Support churned above 41% versus under 16% with active support.
+* **Pricing & Services (Figure 3)**: Churned subscribers paid higher median monthly bills (\$79.65 vs. \$64.43). Fiber Optic users churned at **41.89%** versus **18.96%** (DSL) and **7.40%** (no internet); subscribers lacking Online Security or Tech Support churned above 41% versus under 16% with support.
 
 ![Figure 4: Correlation Heatmap of Numerical Features and Churn](figures/fig4_correlation_heatmap.png)
 
-* **Numerical Correlations (Figure 4)**: Pearson correlations reveal strong collinearity between `tenure` and `TotalCharges` ($r = 0.83$) and between `MonthlyCharges` and `TotalCharges` ($r = 0.65$), since cumulative spend approximates `tenure × MonthlyCharges`. Against `Churn`, `tenure` correlates negatively ($r = -0.35$), followed by `TotalCharges` ($r = -0.20$), while `MonthlyCharges` ($r = +0.19$) and `SeniorCitizen` ($r = +0.15$) correlate positively. Collinearity motivates $L_2$ regularization in LR and informs RF importance interpretation.
+* **Numerical Correlations (Figure 4)**: Strong collinearity links `tenure` and `TotalCharges` ($r = 0.83$) and `MonthlyCharges` and `TotalCharges` ($r = 0.65$). Against `Churn`, `tenure` ($r = -0.35$) and `TotalCharges` ($r = -0.20$) correlate negatively, while `MonthlyCharges` ($r = +0.19$) and `SeniorCitizen` ($r = +0.15$) correlate positively—motivating $L_2$ regularization in LR and permutation explainability in RF.
 
 ---
 
 ## 3. Solution Methodology & Preprocessing Pipeline (Task 2)
 
-### 3.1 Preprocessing & Imbalance Handling
-Implemented in Python via Scikit-Learn (Pedregosa et al., 2011):
-1. **Encoding**: `Churn` was mapped to $\{0, 1\}$. The 15 categorical predictors were One-Hot Encoded (`drop_first=True`) to avoid multicollinearity (dummy trap), yielding 30 predictors (4 numeric, 26 binary).
-2. **Stratified Splitting**: An 80/20 split ($N_{\text{train}} = 5,634$; $N_{\text{test}} = 1,409$; `stratify=y`, `random_state=42`) preserved the 26.54% churn ratio across both partitions.
-3. **Standardization**: Features for KNN and LR were standardized via `StandardScaler` ($z = (x-\mu)/\sigma$), fitted strictly on $X_{\text{train}}$ and applied to $X_{\text{test}}$ to prevent leakage.
-4. **Class Imbalance**: Rather than SMOTE oversampling (Chawla et al., 2002)—which interpolates linearly in continuous space and can synthesize unrealistic fractional combinations across one-hot categorical dummies—cost-sensitive weighting (`class_weight='balanced'`) was evaluated during tuning to penalize missed churners directly on authentic customer records.
+### 3.1 Leakage-Free Preprocessing & Imbalance Handling
+Implemented in Scikit-Learn (Pedregosa et al., 2011):
+1. **Encoding**: Mapped `Churn` to $\{0, 1\}$ and One-Hot Encoded all 15 categorical attributes (`drop_first=True`), yielding 30 predictors (4 numeric, 26 binary).
+2. **Stratified Split**: 80/20 split ($N_{\text{train}} = 5,634$; $N_{\text{test}} = 1,409$; `stratify=y`, `random_state=42`) preserving 26.54% churn prevalence.
+3. **Leakage-Free `Pipeline` Scaling**: `StandardScaler` ($z = (x-\mu)/\sigma$) was wrapped inside scikit-learn `Pipeline` objects for KNN and LR so scaling parameters fit strictly within each CV training fold, eliminating validation-fold and test-set leakage.
+4. **Class Imbalance**: Rather than SMOTE (Chawla et al., 2002)—which interpolates linearly in continuous space and can synthesize unrealistic fractional combinations across one-hot categorical dummies—`class_weight='balanced'` was included in both LR and RF grids to reweight missed churners on real accounts.
 
-### 3.2 Selected Algorithms
-* **K-Nearest Neighbors (KNN)**: Instance-based classifier (Cover and Hart, 1967) classifying by majority vote over the $k$ closest neighbors under Euclidean or Manhattan distance; standardization is mandatory so `TotalCharges` does not dominate binary indicators.
-* **Logistic Regression (LR)**: Parametric linear classifier (Hosmer, Lemeshow and Sturdivant, 2013) mapping log-odds through the sigmoid $P(y=1\mid\mathbf{x}) = (1+e^{-(\mathbf{w}^T\mathbf{x}+b)})^{-1}$, trained by minimizing $L_2$-regularized log-loss controlled by inverse strength $C$.
-* **Random Forest (RF)**: Bagging ensemble of randomized decision trees (Breiman, 2001) minimizing Gini impurity across bootstrap samples and random feature subsets ($m \approx \sqrt{D}$); scale-invariant and adept at non-linear interactions.
+### 3.2 Selected Classification Algorithms
+A majority-class `DummyClassifier` provides a no-skill reference alongside **KNN** (Cover and Hart, 1967; distance-based, scaling-dependent), **Logistic Regression** (Hosmer, Lemeshow and Sturdivant, 2013; $L_2$-regularized linear classifier), and **Random Forest** (Breiman, 2001; scale-invariant bagging tree ensemble).
 
 ---
 
 ## 4. Evaluation Criteria, Experimental Setup & Results (Task 2)
 
-### 4.1 Evaluation Criteria
-Under 73.46%/26.54% class skew and asymmetric retention costs, evaluation prioritizes four metrics beyond accuracy: **Recall** ($\text{TP}/(\text{TP}+\text{FN})$) to minimize unaddressed churners; **Precision** ($\text{TP}/(\text{TP}+\text{FP})$) to limit wasted retention offers; **F1-Score** to balance Precision and Recall; and **ROC-AUC** (Fawcett, 2006) to measure threshold-independent ranking separability. **Confusion Matrices** audit operational FN/FP trade-offs at the 0.50 cutoff, while **ROC Curves** compare discrimination across all thresholds.
+### 4.1 Evaluation Criteria & Cost Model
+Evaluation prioritizes **Recall** ($\text{TP}/(\text{TP}+\text{FN})$), **Precision** ($\text{TP}/(\text{TP}+\text{FP})$), **F1-Score**, **ROC-AUC** (Fawcett, 2006), and **PR-AUC**. **Confusion Matrices** audit FN/FP counts, while **ROC and PR Curves** evaluate threshold-free discrimination. Grounded in the ~\$70 median monthly bill, a **10:1 cost model** assigns **\$500 per missed churner (FN)** (~7 months lost lifetime value) versus **\$50 per retention offer (FP)**: $\text{Cost} = 500\,\text{FN} + 50\,\text{FP}$.
 
-### 4.2 Experimental Protocols & Hyperparameter Tuning
-All models were compared on the identical test set ($N_{\text{test}} = 1,409$) across two settings:
-* **Setting 1 (Baseline)**: Default Scikit-Learn settings (KNN: $k=5$, Euclidean; LR: $C=1.0$, `lbfgs`; RF: 100 trees, unbounded depth, `min_samples_split=2`).
-* **Setting 2 (Tuned)**: 5-fold Stratified `GridSearchCV` optimizing ROC-AUC over:
-  * *KNN*: `n_neighbors` $\in \{5, 9, 13, 17, 21\}$, `weights` $\in \{\text{'uniform'}, \text{'distance'}\}$, `metric` $\in \{\text{'euclidean'}, \text{'manhattan'}\}$.
-  * *LR*: `C` $\in \{0.01, 0.1, 1.0, 10.0\}$, `solver` $\in \{\text{'liblinear'}, \text{'lbfgs'}\}$, `class_weight` $\in \{\text{None}, \text{'balanced'}\}$.
-  * *RF*: `n_estimators` $\in \{100, 200\}$, `max_depth` $\in \{6, 10, \text{None}\}$, `min_samples_split` $\in \{2, 5\}$, `class_weight` $\in \{\text{None}, \text{'balanced'}\}$.
+### 4.2 Experimental Protocols & Like-for-Like Hyperparameter Tuning
+All models were evaluated via 5-fold Stratified CV (`shuffle=True`, `random_state=42`) on $X_{\text{train}}$ and scored on $X_{\text{test}}$ ($N = 1,409$):
+* **Setting 1 (Baselines)**: Majority-class `DummyClassifier` plus default KNN ($k=5$, Euclidean), LR ($C=1.0$, `lbfgs`), and RF (100 trees, unbounded depth, `min_samples_split=2`).
+* **Setting 2 (F1-Aligned Tuning)**: `GridSearchCV` with `scoring={'roc_auc', 'f1', 'recall'}` and **`refit='f1'`** aligned tuning directly with our recall-sensitive objective while controlling false positives—guaranteeing a like-for-like comparison across grids:
+  * *KNN*: `n_neighbors` $\in \{5,9,13,17,21\}$, `weights` $\in \{\text{'uniform'},\text{'distance'}\}$, `metric` $\in \{\text{'euclidean'},\text{'manhattan'}\}$.
+  * *LR*: `C` $\in \{0.01,0.1,1.0,10.0\}$, `solver` $\in \{\text{'liblinear'},\text{'lbfgs'}\}$, `class_weight` $\in \{\text{None},\text{'balanced'}\}$.
+  * *RF*: `n_estimators` $\in \{100,200\}$, `max_depth` $\in \{6,10,\text{None}\}$, `min_samples_split` $\in \{2,5\}$, `class_weight` $\in \{\text{None},\text{'balanced'}\}$.
 
-**Optimal Tuned Parameters**: KNN (`n_neighbors=21`, `metric='manhattan'`, `weights='uniform'`); LR (`C=10.0`, `solver='lbfgs'`, `class_weight=None`); RF (`n_estimators=100`, `max_depth=6`, `min_samples_split=2`, `class_weight='balanced'`).
+**Best Tuned Configurations & CV Scores (`grid.best_score_`, 5-Fold F1)**:
+* *Tuned KNN*: `n_neighbors=21`, `metric='euclidean'`, `weights='uniform'` (**best CV F1 = 0.5935**).
+* *Tuned LR*: `C=0.01`, `solver='lbfgs'`, `class_weight='balanced'` (**best CV F1 = 0.6290**).
+* *Tuned RF*: `n_estimators=100`, `max_depth=10`, `min_samples_split=5`, `class_weight='balanced'` (**best CV F1 = 0.6392**).
 
-### 4.3 Quantitative Comparison & Diagnostic Evaluation
+### 4.3 Quantitative Comparison Across 5-Fold CV & Hold-Out Test
 
-**Table 1: Comparative Performance Across Experimental Settings ($N_{\text{test}} = 1,409$)**
+**Table 1: 5-Fold CV (Mean ± SD) and Hold-Out Test Comparison ($N_{\text{test}} = 1,409$)**
 
-| Model | Setting | Accuracy | Precision | Recall | F1-Score | ROC-AUC |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **KNN** | Baseline ($k=5$, Euclidean) | 74.73% | 52.53% | 50.00% | 0.5123 | 0.7718 |
-| **Logistic Regression** | Baseline (Default, $C=1.0$) | **80.70%** | **65.84%** | 56.68% | 0.6092 | 0.8418 |
-| **Random Forest** | Baseline (Default, 100 trees) | 78.50% | 61.79% | 49.73% | 0.5511 | 0.8253 |
-| **KNN** | Tuned ($k=21$, Manhattan) | 77.08% | 57.22% | 54.01% | 0.5557 | 0.8154 |
-| **Logistic Regression** | Tuned ($C=10.0$, lbfgs) | 80.27% | 65.09% | 55.35% | 0.5983 | 0.8410 |
-| **Random Forest** | **Tuned (`balanced`, depth=6)** | 74.10% | 50.75% | **81.55%** | **0.6256** | **0.8422** |
+| Model | Setting | CV F1 (Mean ± SD) | CV AUC (Mean ± SD) | Acc | Prec | Rec | F1 | AUC | PR-AUC | Cost ($) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Dummy** | Baseline | 0.0000 ± 0.0000 | 0.5000 ± 0.0000 | 73.46% | 0.00% | 0.00% | 0.0000 | 0.5000 | 0.2654 | 187,000 |
+| **KNN** | Baseline | 0.5343 ± 0.0057 | 0.7745 ± 0.0084 | 74.73% | 52.53% | 50.00% | 0.5123 | 0.7718 | 0.5035 | 101,950 |
+| **LR** | Baseline | 0.5936 ± 0.0304 | **0.8462 ± 0.0126** | **80.70%** | **65.84%** | 56.68% | 0.6092 | **0.8418** | 0.6324 | 86,500 |
+| **RF** | Baseline | 0.5494 ± 0.0237 | 0.8247 ± 0.0111 | 78.50% | 61.79% | 49.73% | 0.5511 | 0.8253 | 0.6264 | 99,750 |
+| **KNN** | Tuned | 0.5935 ± 0.0213 | 0.8267 ± 0.0067 | 77.08% | 57.02% | 55.35% | 0.5617 | 0.8104 | 0.5755 | 91,300 |
+| **LR** | Tuned | 0.6290 ± 0.0173 | 0.8442 ± 0.0113 | 74.31% | 51.05% | **78.07%** | 0.6173 | 0.8380 | 0.6292 | **55,000** |
+| **RF** | **Tuned** | **0.6392 ± 0.0140** | 0.8445 ± 0.0108 | 75.51% | 52.65% | 77.01% | **0.6254** | 0.8415 | **0.6460** | 55,950 |
 
-![Figure 5: Confusion Matrix Comparison Across Models & Settings](figures/fig5_confusion_matrices.png)
+![Figure 5: Confusion Matrix Comparison Across Baseline & F1-Tuned Models](figures/fig5_confusion_matrices.png)
 
-![Figure 6: Receiver Operating Characteristic (ROC) Curves](figures/fig6_roc_curves.png)
+![Figure 6: ROC and Precision-Recall Curves Across Models & Settings](figures/fig6_roc_and_pr_curves.png)
 
-Key experimental insights (Table 1; Figures 5–6):
-* **ROC-AUC Comparison**: Tuned RF achieved the top ROC-AUC (**0.8422**), followed immediately by **Baseline Logistic Regression (0.8418)**—the true runner-up ahead of Tuned LR (**0.8410**)—while Tuned KNN rose from 0.7718 to **0.8154**. Notably, RF's AUC margin over Baseline LR ($\Delta = 0.0004$) is **negligible**, indicating virtually equivalent ranking quality.
-* **Recall vs. Accuracy Trade-Off**: Baseline models achieved higher accuracy (up to 80.70%) but missed 43%–50% of churners (162–188 False Negatives of 374). Tuned RF's recall leap (**49.73% to 81.55%**, detecting **305/374 churners**, 69 False Negatives) and top F1 (**0.6256**) stem primarily from `class_weight='balanced'` shifting the decision boundary alongside `max_depth=6` pruning. However, this comes at an explicit cost: overall accuracy drops to **74.10%** (barely above the 73.46% majority baseline), precision falls to **50.75%**, and **296 retained accounts are falsely flagged** (28.6% FPR). Tuned RF fits low-cost, high-value retention campaigns, whereas Baseline LR (110 FP, 65.84% precision) suits strictly capped outreach budgets.
+The `DummyClassifier` confirms accuracy's deception: **73.46% accuracy**, **0.0000 F1**, and **\$187,000** churn cost (Table 1; Figures 5–6). Five-fold CV ROC-AUC for Baseline LR (**0.8462 ± 0.0126**), Tuned RF (**0.8445 ± 0.0108**), and Tuned LR (**0.8442 ± 0.0113**) overlap within 1 SD, indicating virtually identical ranking power. Under fair F1 tuning, **both LR and RF chose `class_weight='balanced'`**: **Tuned RF** led on CV F1 (**0.6392 ± 0.0140**), test F1 (**0.6254**), and PR-AUC (**0.6460**; 288 TP, 86 FN, 259 FP), while **Tuned LR** closely trailed on F1 (**0.6173**) with slightly higher recall (**78.07%**; 292 TP, 82 FN, 280 FP). Both trade ~5–6 pp accuracy vs. Baseline LR (80.70%) yet cut cost by >\$30,500 vs. Baseline LR (\$86,500) and ~70% vs. Dummy.
+
+### 4.4 Threshold & Cost-Based Analysis
+
+**Table 2: Threshold & Cost Sensitivity — Tuned LR vs. Tuned RF (\$500 FN / \$50 FP)**
+
+| Model | Cutoff | Acc | Prec | Rec | F1 | TP | FN | FP | Cost ($) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Tuned LR | 0.30 | 64.58% | 42.39% | **93.05%** | 0.5824 | 348 | 26 | 473 | **36,650** |
+| Tuned LR | 0.40 | 70.12% | 46.59% | 85.83% | 0.6040 | 321 | 53 | 368 | 44,900 |
+| Tuned LR | 0.50 | 74.31% | 51.05% | 78.07% | 0.6173 | 292 | 82 | 280 | 55,000 |
+| Tuned LR | 0.60 | 76.58% | 54.62% | 69.52% | 0.6118 | 260 | 114 | 216 | 67,800 |
+| Tuned RF | 0.30 | 67.28% | 44.25% | 89.57% | 0.5924 | 335 | 39 | 422 | 40,600 |
+| Tuned RF | 0.40 | 71.75% | 48.17% | 84.22% | 0.6128 | 315 | 59 | 339 | 46,450 |
+| Tuned RF | 0.50 | 75.51% | 52.65% | 77.01% | **0.6254** | 288 | 86 | 259 | 55,950 |
+| Tuned RF | 0.60 | **78.00%** | **57.37%** | 66.58% | 0.6163 | 249 | 125 | 185 | 71,750 |
+
+Adjusting the probability cutoff yields clear operational recommendations (Table 2). Under the 10:1 cost model, lowering the threshold to **0.30** lets **Tuned LR** reach **93.05% recall** (26 FN, 473 FP), minimizing total cost to **\$36,650**—saving **\$150,350 (80.4%)** versus Dummy and beating Tuned RF at 0.30 (\$40,600). Where outreach capacity is tightly capped, **Tuned RF at 0.50** offers optimal F1 (**0.6254**) with higher precision (52.65%) and 21 fewer false alarms than Tuned LR.
 
 ---
 
-## 5. AI Ethics & Post-Deployment Strategies (Task 3)
+## 5. AI Ethics, Explainability & Post-Deployment Strategies (Task 3)
 
-### 5.1 AI Ethics in Model Development
-1. **Explainability & Redundant Dummies (Figure 7)**: Tuned RF Gini importances show predictions hinge on contractual behavior—`tenure` (0.1727), `Contract_Two year` (0.1509), `TotalCharges` (0.1102), and `InternetService_Fiber optic` (0.0924)—rather than demographics. However, two top-10 features—`DeviceProtection_No internet service` (0.0310) and `OnlineSecurity_No internet service` (0.0234)—represent the **same underlying state** ("no internet service", perfectly collinear with `InternetService_No` and four other add-on dummies), splitting impurity credit across redundant columns. Production explanations should therefore combine permutation importance and local SHAP values.
-2. **Privacy & Governance**: Following GDPR minimization, `customerID` was stripped pre-modeling; production requires pseudonymization, access controls, and profiling opt-outs.
+### 5.1 Permutation Explainability & Equalized Odds Fairness Audit
+1. **Gini vs. Permutation Importance (Figure 7)**: Comparing Gini against **15-repeat test-set permutation importance (ROC-AUC drop)** on Tuned RF empirically demonstrates Gini's bias toward continuous features (Strobl et al., 2007). Gini ranked `tenure` (0.1764), `TotalCharges` (0.1297), and `MonthlyCharges` (0.1051) heavily and included redundant `DeviceProtection_No internet service` (0.0206, collinear with six identical dummies). Under permutation scoring, **`Contract_Two year` rises to #1 (`0.0345 ± 0.0046`)** above `tenure` (`0.0326 ± 0.0036`) and `InternetService_Fiber optic` (`0.0179 ± 0.0044`), `MonthlyCharges` collapses (`0.0032 ± 0.0037`), and all redundant `No internet service` dummies vanish from the top 10.
+2. **Privacy**: Per GDPR minimization, `customerID` was stripped; production requires pseudonymization, access controls, and profiling opt-outs.
 
-![Figure 7: Top 10 Most Important Features (Random Forest Tuned)](figures/fig7_feature_importance.png)
+![Figure 7: Gini vs. Permutation Feature Importance (Tuned Random Forest)](figures/fig7_feature_importance.png)
 
-![Figure 8: AI Ethics & Fairness Audit across Demographic Subgroups](figures/fig8_ethics_fairness_audit.png)
+![Figure 8: AI Ethics — Demographic Parity & Equalized Odds Audit (Tuned RF)](figures/fig8_ethics_fairness_audit.png)
 
-3. **Demographic Fairness Audit & Mitigation (Figure 8; Table 2)**: Subgroup evaluation audited predicted churn, TPR, and FPR across `gender` and `SeniorCitizen`:
+3. **Demographic Parity & Equalized Odds Audit (Figure 8; Table 3)**: Subgroup metrics were audited on Tuned RF across `SeniorCitizen` and `gender`:
 
-**Table 2: Subgroup Fairness Audit on Hold-Out Test Set (Tuned Random Forest)**
+**Table 3: Subgroup Fairness & Equalized Odds Audit (Tuned Random Forest)**
 
-| Demographic Subgroup | Count ($N$) | Actual Churn | Predicted Churn | TPR (Recall) | FPR |
+| Subgroup | $N$ | Actual | Predicted | TPR (Recall) | FPR |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| Non-Senior Citizen | 1,187 | 23.25% | 37.99% | 77.90% | 25.91% |
-| Senior Citizen | 222 | 44.14% | 67.57% | 91.84% | 48.39% |
-| Female | 687 | 28.09% | 42.21% | 79.27% | 27.73% |
-| Male | 722 | 25.07% | 43.07% | 83.98% | 29.39% |
+| Non-Senior | 1,187 | 23.25% | 34.04% | 73.19% | 22.17% |
+| Senior Citizen | 222 | 44.14% | **64.41%** | **87.76%** | **45.97%** |
+| Female | 687 | 28.09% | 38.72% | 74.09% | 24.90% |
+| Male | 722 | 25.07% | 38.92% | 80.11% | 25.14% |
 
-* *Gender Equity*: Strong parity holds (42.21% vs. 43.07%; **0.86 pp** gap; FPR gap 1.66 pp; TPR gap 4.71 pp).
-* *Senior Citizen Disparity*: Seniors show higher actual churn (44.14% vs. 23.25%), which `class_weight='balanced'` amplifies into a **67.57% vs. 37.99% predicted-churn gap (29.58 pp)** and a **22.48 pp FPR gap** (48.39% vs. 25.91%). **This 29.6 pp disparity breaches a strict $\le 5\%$ demographic-parity gate.** Before deployment, mitigations must include: (i) **per-group probability calibration and threshold tuning** (or Equalized Odds post-processing) to equalize subgroup FPR; (ii) **bias-mitigation ablation checks** excluding `SeniorCitizen` and auditing proxy correlations; (iii) restricting predictions strictly to **supportive retention offers** (never punitive charges or service degradation); and (iv) monitoring **subgroup error-rate bounds (FPR/TPR)** under formal ethics review rather than a naive parity gate alone.
+* *Gender*: Near-exact demographic parity (**0.20 pp** gap) and FPR (**0.24 pp**), with a modest **6.02 pp TPR gap** (`80.11% vs. 74.09%`).
+* *Senior Citizen Disparity*: Higher empirical churn (44.14% vs. 23.25%) plus balanced weighting yields a **30.37 pp predicted-churn gap** (`64.41% vs. 34.04%`), **23.80 pp FPR gap** (`45.97% vs. 22.17%`), and **14.57 pp TPR gap** (`87.76% vs. 73.19%`). Since **Equalized Odds** requires **both TPR and FPR** parity (Hardt, Price and Srebro, 2016), this breaches both ≤ 5% demographic parity and Equalized Odds. Pre-deployment mitigations: (i) **per-group threshold calibration / Equalized Odds post-processing** bounding TPR and FPR gaps; (ii) **ablation audits** excluding `SeniorCitizen` and checking proxies; (iii) restricting outputs strictly to **supportive retention offers** (never punitive pricing).
 
-### 5.2 Post-Deployment Strategies (MLOps)
-1. **Drift Monitoring**: Weekly Kolmogorov–Smirnov tests (`MonthlyCharges`, `tenure`) and Population Stability Index (PSI) checks detect data drift, while rolling F1, Recall, and Brier scores track concept drift from competitor tariffs.
-2. **Automated Retraining**: Monthly orchestrated pipelines (e.g., MLflow) should retrain on recent labeled cohorts, enforcing quality gates (AUC $\ge 0.82$ and calibrated subgroup FPR/TPR bounds) before promotion.
-3. **Human-in-the-Loop & Rollback**: High-risk predictions ($P > 0.85$) should route to human retention agents; candidates must undergo shadow or canary deployment with instant rollback if calibration or fairness degrades.
+### 5.2 Post-Deployment MLOps & Git Governance
+1. **Drift Monitoring**: Weekly Kolmogorov–Smirnov tests (`MonthlyCharges`, `tenure`) and PSI checks detect data drift; rolling F1, Recall, and Brier scores track concept drift.
+2. **Automated Retraining**: Monthly pipelines (e.g., MLflow) should retrain on new cohorts, enforcing quality gates (CV AUC ≥ 0.82 and subgroup TPR/FPR bounds) before promotion.
+3. **Human-in-the-Loop & Shadow Rollout**: High-risk alerts ($P > 0.85$) should route to retention agents; candidates must run in shadow/canary mode with instant rollback.
+4. **Git Governance (Figure 9)**: All code, audits, figures, and docs were developed iteratively in Git across descriptive, modular commits (initial pipeline, Colab fix, EDA/fairness audit, leakage-free `Pipeline` & cost refactoring, notebook/README sync, and reporting).
+
+![Figure 9: Git Repository Commit History Demonstrating Iterative Version Control](figures/fig9_git_commit_history.png)
 
 ---
 
 ## 6. Limitations & Further Enhancements
 
 ### 6.1 Limitations
-* **Static Cross-Sectional Data**: Lacks longitudinal billing trends, network outage logs, and support call records.
-* **No Financial Cost Matrix**: Tuned on ROC-AUC rather than expected profit linking customer lifetime value to retention cost.
-* **Gini-Importance Bias**: Impurity importance favors continuous and correlated predictors (Strobl et al., 2007), exacerbated by `tenure`/`TotalCharges` ($r = 0.83$) and redundant `No internet service` dummies.
-* **Single Dataset & No External Validation**: Unvalidated on external telecom carriers or future cohorts, limiting generalizability.
-* **Fixed 0.50 Threshold**: Probabilities were not post-hoc threshold-optimized to operational precision–recall targets.
-* **Single Train–Test Split**: Final test estimates reflect one 80/20 split rather than nested cross-validation.
+* **Static Snapshot**: Lacks longitudinal billing trajectories, outage telemetry, and support-call logs.
+* **Stylized Cost Matrix**: Real customer lifetime value varies across subscription tiers beyond a flat 10:1 ratio.
+* **Single Dataset & No External Validation**: Unvalidated on external telecom carriers or future cohorts.
+* **Single Outer Test Split**: Outer test metrics reflect one 80/20 partition rather than nested CV.
+* **Uncalibrated Probabilities**: Threshold analysis used raw class-weighted scores rather than calibrated probabilities.
 
 ### 6.2 Further Enhancements
-Future work should evaluate gradient boosting (XGBoost, LightGBM), consolidate redundant `No internet service` dummies, adopt nested cross-validation, and calibrate probabilities (Platt Scaling/Isotonic Regression) to tune cost-optimal and fairness-aware decision thresholds.
+Future work should evaluate gradient boosting (XGBoost, LightGBM), collapse the seven collinear `No internet service` dummies, adopt nested CV, and pair Platt/Isotonic calibration with Equalized Odds post-processing and account-level CLV optimization.
 
 ---
 
 ## 7. Conclusion
-This study established a Git-governed binary classification pipeline for telecom churn. Tuned Random Forest (`class_weight='balanced'`, `max_depth=6`) maximized recall (81.55%) and F1 (0.6256) and essentially tied Baseline LR on ROC-AUC (0.8422 vs. 0.8418), highlighting clear recall versus accuracy/false-positive trade-offs. Combined with rigorous corpus auditing, transparent senior-citizen fairness mitigation, and MLOps drift safeguards, the workflow delivers an accountable foundation for predictive retention.
+This study delivered a Git-governed, leakage-free churn classification pipeline. Under consistent F1-aligned 5-fold CV tuning inside `Pipeline` objects, Tuned RF achieved top CV F1 (`0.6392 ± 0.0140`), test F1 (`0.6254`), and PR-AUC (`0.6460`), while Tuned LR closely matched ranking power and cut 10:1 expected cost to \$36,650 at threshold 0.30 (80.4% below the \$187,000 Dummy baseline). Paired with permutation explainability, Equalized Odds fairness mitigation, and MLOps drift safeguards, the workflow provides a rigorous, ethically accountable retention blueprint.
 
 ---
 
@@ -166,9 +183,10 @@ This study established a Git-governed binary classification pipeline for telecom
 4. Cover, T. and Hart, P., 1967. Nearest neighbor pattern classification. *IEEE Transactions on Information Theory*, 13(1), pp. 21–27.
 5. Fawcett, T., 2006. An introduction to ROC analysis. *Pattern Recognition Letters*, 27(8), pp. 861–874.
 6. Gallo, A., 2014. The value of keeping the right customers. *Harvard Business Review*, 29 October. Available at: https://hbr.org/2014/10/the-value-of-keeping-the-right-customers
-7. Hosmer Jr, D.W., Lemeshow, S. and Sturdivant, R.X., 2013. *Applied Logistic Regression*. 3rd ed. Hoboken: John Wiley & Sons.
-8. Pedregosa, F., Varoquaux, G., Gramfort, A., Michel, V., Thirion, B., Grisel, O., Blondel, M., Prettenhofer, P., Weiss, R., Dubourg, V., Vanderplas, J., Passos, A., Cournapeau, D., Brucher, M., Perrot, M. and Duchesnay, E., 2011. Scikit-learn: Machine learning in Python. *Journal of Machine Learning Research*, 12, pp. 2825–2830.
-9. Strobl, C., Boulesteix, A.-L., Zeileis, A. and Hothorn, T., 2007. Bias in random forest variable importance measures: Illustrations, sources and a solution. *BMC Bioinformatics*, 8(1), p. 25.
+7. Hardt, M., Price, E. and Srebro, N., 2016. Equality of opportunity in supervised learning. *Advances in Neural Information Processing Systems*, 29, pp. 3315–3323.
+8. Hosmer Jr, D.W., Lemeshow, S. and Sturdivant, R.X., 2013. *Applied Logistic Regression*. 3rd ed. Hoboken: John Wiley & Sons.
+9. Pedregosa, F., Varoquaux, G., Gramfort, A., Michel, V., Thirion, B., Grisel, O., Blondel, M., Prettenhofer, P., Weiss, R., Dubourg, V., Vanderplas, J., Passos, A., Cournapeau, D., Brucher, M., Perrot, M. and Duchesnay, E., 2011. Scikit-learn: Machine learning in Python. *Journal of Machine Learning Research*, 12, pp. 2825–2830.
+10. Strobl, C., Boulesteix, A.-L., Zeileis, A. and Hothorn, T., 2007. Bias in random forest variable importance measures: Illustrations, sources and a solution. *BMC Bioinformatics*, 8(1), p. 25.
 
 ---
 
@@ -181,11 +199,15 @@ MACHINE LEARNING COURSEWORK: BINARY CLASSIFICATION FOR TELCO CUSTOMER CHURN
 ================================================================================
 Student: Dinushi Hasangika
 Dataset: Telco Customer Churn (IBM / Kaggle)
-Models: K-Nearest Neighbors (KNN), Logistic Regression, Random Forest
+Models: Dummy (Majority), K-Nearest Neighbors (KNN), Logistic Regression (LR),
+        and Random Forest (RF)
 Tasks Covered:
-  - Task 1: Exploratory Data Analysis (EDA), Data Quality Audit & Visualizations
-  - Task 2: Preprocessing, Baseline & Tuned Models (5-Fold CV) & Evaluation
-  - Task 3: Explainability (Feature Importance) & AI Ethics Fairness Audit
+  - Task 1: Data Quality Audit, EDA, Correlation Heatmap & Visualizations
+  - Task 2: Leakage-Free Pipeline Preprocessing, 5-Fold Stratified CV,
+            Multi-Metric Hyperparameter Tuning (refit='f1'), Threshold & Cost
+            Sensitivity Analysis, ROC & Precision-Recall Curves
+  - Task 3: Gini vs. Test-Set Permutation Importance & Equalized Odds Fairness
+            Audit (Demographic Parity, TPR & FPR)
 ================================================================================
 """
 
@@ -195,29 +217,42 @@ import numpy as np
 import matplotlib.pyplot as plt
 import seaborn as sns
 
-# Scikit-learn modules for preprocessing, modeling, tuning, and evaluation
-from sklearn.model_selection import train_test_split, GridSearchCV, StratifiedKFold
+# Scikit-learn modules for leakage-free pipelines, tuning, evaluation & XAI
+from sklearn.model_selection import (
+    train_test_split,
+    GridSearchCV,
+    StratifiedKFold,
+    cross_validate
+)
 from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import Pipeline
+from sklearn.dummy import DummyClassifier
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.inspection import permutation_importance
 from sklearn.metrics import (
     accuracy_score,
     precision_score,
     recall_score,
     f1_score,
     roc_auc_score,
+    average_precision_score,
     confusion_matrix,
-    classification_report,
-    roc_curve
+    roc_curve,
+    precision_recall_curve
 )
 
 # ------------------------------------------------------------------------------
-# 1. SETUP OUTPUT DIRECTORIES & VISUALIZATION STYLE
+# 1. SETUP OUTPUT DIRECTORIES, CONSTANTS & VISUALIZATION STYLE
 # ------------------------------------------------------------------------------
 os.makedirs("figures", exist_ok=True)
 sns.set_theme(style="whitegrid", palette="muted")
 plt.rcParams.update({'font.size': 11, 'figure.autolayout': True})
+
+# Business cost model (grounded in ~$70 median monthly charge; 10:1 cost ratio)
+COST_FN = 500  # Missed churner (~7 months lost customer value / acquisition cost)
+COST_FP = 50   # Unnecessary retention offer / outreach cost on a loyal account
 
 print("=" * 80)
 print("STARTING TELCO CUSTOMER CHURN MACHINE LEARNING PIPELINE")
@@ -253,11 +288,11 @@ print(f"        -> Retained as valid distinct subscribers sharing identical plan
 print(f"[AUDIT] Explicit NaN values across all columns: {explicit_nulls}")
 print(f"[AUDIT] Hidden blank strings in 'TotalCharges': {whitespace_count}")
 
-# Convert TotalCharges to numeric float and impute 11 blank entries (all have tenure = 0) with 0.0
+# Convert TotalCharges to numeric float and impute 11 blank entries (tenure = 0)
 df['TotalCharges'] = pd.to_numeric(df['TotalCharges'], errors='coerce').fillna(0.0)
 print(f"        -> Coerced 'TotalCharges' to float64 and imputed {whitespace_count} entries with 0.0.")
 
-# 3.2 Numerical vs. Categorical Feature Breakdown & Outlier Inspection (1.5*IQR)
+# 3.2 Numerical vs. Categorical Feature Breakdown & IQR Outlier Inspection
 continuous_cols = ['tenure', 'MonthlyCharges', 'TotalCharges']
 numeric_cols = ['SeniorCitizen'] + continuous_cols
 categorical_cols_raw = (
@@ -301,7 +336,7 @@ plt.savefig("figures/fig1_churn_distribution.png", dpi=300)
 plt.close()
 print("      [Saved] figures/fig1_churn_distribution.png")
 
-# Figure 2: Contract Structure & Customer Tenure Density (cut=0 prevents tail below 0)
+# Figure 2: Contract Structure & Bounded Tenure KDE (cut=0 prevents negative tail)
 fig, axes = plt.subplots(1, 2, figsize=(14, 5))
 
 sns.countplot(x='Contract', hue='Churn', data=df, ax=axes[0], palette=['#4C72B0', '#C44E52'])
@@ -363,186 +398,236 @@ print("      [Saved] figures/fig4_correlation_heatmap.png")
 # 4. TASK 2: DATA PREPROCESSING PIPELINE
 # ------------------------------------------------------------------------------
 print("\n" + "=" * 80)
-print("TASK 2: DATA PREPROCESSING PIPELINE")
+print("TASK 2: DATA PREPROCESSING & LEAKAGE-FREE SPLIT")
 print("=" * 80)
 
-# 4.1 Drop non-predictive identifier
+# 4.1 Drop non-predictive identifier and map binary target
 df_clean = df.drop(columns=['customerID']).copy()
-print("  [Step 1] Dropped identifier column 'customerID'.")
-
-# 4.2 Encode Target Variable
 df_clean['Churn'] = df_clean['Churn'].map({'No': 0, 'Yes': 1})
-print("  [Step 2] Mapped target 'Churn' to binary: No -> 0, Yes -> 1.")
 
-# 4.3 One-Hot Encoding for categorical features (drop_first=True avoids dummy trap)
+# 4.2 One-Hot Encoding for categorical predictors (drop_first=True avoids dummy trap)
 categorical_cols = df_clean.select_dtypes(exclude=[np.number]).columns.tolist()
-print(f"  [Step 3] One-Hot Encoding {len(categorical_cols)} categorical features...")
 df_encoded = pd.get_dummies(df_clean, columns=categorical_cols, drop_first=True, dtype=int)
-print(f"           Dataset shape after One-Hot Encoding: {df_encoded.shape}")
+print(f"  [Step 1] Dropped 'customerID', mapped 'Churn', and one-hot encoded {len(categorical_cols)} features.")
+print(f"           Encoded dataset shape: {df_encoded.shape}")
 
-# 4.4 Separate Features (X) and Target (y)
+# 4.3 Separate features (X) and target (y)
 X = df_encoded.drop(columns=['Churn'])
 y = df_encoded['Churn']
 
-# 4.5 Stratified Train-Test Split (80% Train, 20% Test)
+# 4.4 Stratified Train-Test Split (80% Train, 20% Hold-Out Test)
 X_train, X_test, y_train, y_test = train_test_split(
     X, y, test_size=0.20, random_state=42, stratify=y
 )
-print(f"  [Step 4] Stratified Train-Test Split (80% Train, 20% Test):")
-print(f"           X_train: {X_train.shape}, X_test: {X_test.shape}")
+print(f"  [Step 2] Stratified Train-Test Split (80/20): X_train={X_train.shape}, X_test={X_test.shape}")
 print(f"           Train Churn Rate: {y_train.mean():.4f}, Test Churn Rate: {y_test.mean():.4f}")
-
-# 4.6 Feature Standardization (fit strictly on training data to prevent leakage)
-scaler = StandardScaler()
-X_train_scaled = scaler.fit_transform(X_train)
-X_test_scaled = scaler.transform(X_test)
-print("  [Step 5] Feature Scaling completed using StandardScaler (mean=0, std=1).")
+print("  [Step 3] StandardScaler is wrapped inside scikit-learn Pipelines for KNN and LR")
+print("           so scaling parameters are fitted strictly inside each CV fold (zero leakage).")
 
 
 # ------------------------------------------------------------------------------
-# 5. TASK 2: MODEL IMPLEMENTATION & EXPERIMENTAL SETTINGS
+# 5. TASK 2: MODEL TRAINING, 5-FOLD CV & MULTI-METRIC TUNING (REFIT='f1')
 # ------------------------------------------------------------------------------
 print("\n" + "=" * 80)
-print("TASK 2: MODEL TRAINING & HYPERPARAMETER TUNING")
+print("TASK 2: MODEL BENCHMARKING & LIKE-FOR-LIKE HYPERPARAMETER TUNING")
 print("=" * 80)
+
+cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+cv_scoring = {'roc_auc': 'roc_auc', 'f1': 'f1', 'recall': 'recall'}
 
 results = []
 trained_models = {}
 
-def evaluate_model(model_name, setting_name, y_true, y_pred, y_prob):
-    acc = accuracy_score(y_true, y_pred)
-    prec = precision_score(y_true, y_pred, zero_division=0)
-    rec = recall_score(y_true, y_pred, zero_division=0)
-    f1 = f1_score(y_true, y_pred, zero_division=0)
-    roc_auc = roc_auc_score(y_true, y_prob)
+def evaluate_and_record(model_name, setting_name, estimator, cv_results, best_index=None):
+    y_pred = estimator.predict(X_test)
+    y_prob = estimator.predict_proba(X_test)[:, 1]
+    tn, fp, fn, tp = confusion_matrix(y_test, y_pred).ravel()
+    expected_cost = fn * COST_FN + fp * COST_FP
+
+    if best_index is not None:
+        cv_f1_mean = cv_results['mean_test_f1'][best_index]
+        cv_f1_std = cv_results['std_test_f1'][best_index]
+        cv_auc_mean = cv_results['mean_test_roc_auc'][best_index]
+        cv_auc_std = cv_results['std_test_roc_auc'][best_index]
+    else:
+        cv_f1_mean = cv_results['test_f1'].mean()
+        cv_f1_std = cv_results['test_f1'].std()
+        cv_auc_mean = cv_results['test_roc_auc'].mean()
+        cv_auc_std = cv_results['test_roc_auc'].std()
+
+    acc = accuracy_score(y_test, y_pred)
+    prec = precision_score(y_test, y_pred, zero_division=0)
+    rec = recall_score(y_test, y_pred, zero_division=0)
+    f1 = f1_score(y_test, y_pred, zero_division=0)
+    roc_auc = roc_auc_score(y_test, y_prob)
+    pr_auc = average_precision_score(y_test, y_prob)
 
     results.append({
         'Model': model_name,
         'Setting': setting_name,
+        'CV_F1_Mean': cv_f1_mean,
+        'CV_F1_Std': cv_f1_std,
+        'CV_AUC_Mean': cv_auc_mean,
+        'CV_AUC_Std': cv_auc_std,
         'Accuracy': acc,
         'Precision': prec,
         'Recall': rec,
         'F1-Score': f1,
-        'ROC-AUC': roc_auc
+        'ROC-AUC': roc_auc,
+        'PR-AUC': pr_auc,
+        'TP': tp,
+        'FN': fn,
+        'FP': fp,
+        'TN': tn,
+        'Expected_Cost_USD': expected_cost
     })
-    print(f"  [{setting_name:8s}] {model_name:20s} | Acc: {acc:.4f} | Prec: {prec:.4f} | "
-          f"Rec: {rec:.4f} | F1: {f1:.4f} | AUC: {roc_auc:.4f}")
+    print(f"  [{setting_name:8s}] {model_name:20s} | CV F1: {cv_f1_mean:.4f}±{cv_f1_std:.4f} | "
+          f"CV AUC: {cv_auc_mean:.4f}±{cv_auc_std:.4f} | Test Acc: {acc:.4f} | "
+          f"Prec: {prec:.4f} | Rec: {rec:.4f} | F1: {f1:.4f} | AUC: {roc_auc:.4f} | Cost: ${expected_cost:,}")
+    return y_pred, y_prob
 
 # ------------------------------------------------------------------------------
-# EXPERIMENTAL SETTING 1: BASELINE MODELS (Default Hyperparameters)
+# EXPERIMENTAL SETTING 1: BASELINE MODELS + MAJORITY DUMMY REFERENCE
 # ------------------------------------------------------------------------------
-print("\n--- EXPERIMENTAL SETTING 1: BASELINE MODELS (DEFAULT PARAMETERS) ---")
+print("\n--- EXPERIMENTAL SETTING 1: BASELINE MODELS & DUMMY REFERENCE ---")
 
-# 1. Baseline K-Nearest Neighbors (KNN)
-knn_base = KNeighborsClassifier()
-knn_base.fit(X_train_scaled, y_train)
-y_pred_knn_base = knn_base.predict(X_test_scaled)
-y_prob_knn_base = knn_base.predict_proba(X_test_scaled)[:, 1]
-evaluate_model("KNN", "Baseline", y_test, y_pred_knn_base, y_prob_knn_base)
-trained_models["KNN_Baseline"] = (knn_base, y_pred_knn_base, y_prob_knn_base)
+# 0. Majority-Class Dummy Classifier Baseline
+dummy_base = DummyClassifier(strategy='most_frequent')
+dummy_cv = cross_validate(dummy_base, X_train, y_train, cv=cv, scoring=cv_scoring)
+dummy_base.fit(X_train, y_train)
+y_pred_dum, y_prob_dum = evaluate_and_record("Dummy (Majority)", "Baseline", dummy_base, dummy_cv)
+trained_models["Dummy_Baseline"] = (dummy_base, y_pred_dum, y_prob_dum)
 
-# 2. Baseline Logistic Regression
-lr_base = LogisticRegression(random_state=42, max_iter=1000)
-lr_base.fit(X_train_scaled, y_train)
-y_pred_lr_base = lr_base.predict(X_test_scaled)
-y_prob_lr_base = lr_base.predict_proba(X_test_scaled)[:, 1]
-evaluate_model("Logistic Regression", "Baseline", y_test, y_pred_lr_base, y_prob_lr_base)
-trained_models["LR_Baseline"] = (lr_base, y_pred_lr_base, y_prob_lr_base)
+# 1. Baseline KNN (inside leakage-free Pipeline)
+knn_base = Pipeline([('scaler', StandardScaler()), ('clf', KNeighborsClassifier())])
+knn_base_cv = cross_validate(knn_base, X_train, y_train, cv=cv, scoring=cv_scoring, n_jobs=-1)
+knn_base.fit(X_train, y_train)
+y_pred_knn_b, y_prob_knn_b = evaluate_and_record("KNN", "Baseline", knn_base, knn_base_cv)
+trained_models["KNN_Baseline"] = (knn_base, y_pred_knn_b, y_prob_knn_b)
 
-# 3. Baseline Random Forest
+# 2. Baseline Logistic Regression (inside leakage-free Pipeline)
+lr_base = Pipeline([('scaler', StandardScaler()), ('clf', LogisticRegression(random_state=42, max_iter=1000))])
+lr_base_cv = cross_validate(lr_base, X_train, y_train, cv=cv, scoring=cv_scoring, n_jobs=-1)
+lr_base.fit(X_train, y_train)
+y_pred_lr_b, y_prob_lr_b = evaluate_and_record("Logistic Regression", "Baseline", lr_base, lr_base_cv)
+trained_models["LR_Baseline"] = (lr_base, y_pred_lr_b, y_prob_lr_b)
+
+# 3. Baseline Random Forest (scale-invariant)
 rf_base = RandomForestClassifier(random_state=42)
+rf_base_cv = cross_validate(rf_base, X_train, y_train, cv=cv, scoring=cv_scoring, n_jobs=-1)
 rf_base.fit(X_train, y_train)
-y_pred_rf_base = rf_base.predict(X_test)
-y_prob_rf_base = rf_base.predict_proba(X_test)[:, 1]
-evaluate_model("Random Forest", "Baseline", y_test, y_pred_rf_base, y_prob_rf_base)
-trained_models["RF_Baseline"] = (rf_base, y_pred_rf_base, y_prob_rf_base)
+y_pred_rf_b, y_prob_rf_b = evaluate_and_record("Random Forest", "Baseline", rf_base, rf_base_cv)
+trained_models["RF_Baseline"] = (rf_base, y_pred_rf_b, y_prob_rf_b)
 
 
 # ------------------------------------------------------------------------------
-# EXPERIMENTAL SETTING 2: HYPERPARAMETER TUNED MODELS (5-Fold Stratified CV)
+# EXPERIMENTAL SETTING 2: HYPERPARAMETER TUNING (5-FOLD CV, REFIT='f1')
 # ------------------------------------------------------------------------------
-print("\n--- EXPERIMENTAL SETTING 2: HYPERPARAMETER TUNING (GRID SEARCH CV) ---")
-cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+print("\n--- EXPERIMENTAL SETTING 2: MULTI-METRIC GRID SEARCH CV (REFIT='f1') ---")
 
-# 1. Tuned K-Nearest Neighbors
-print("  [Tuning] K-Nearest Neighbors (GridSearchCV)...")
+# 1. Tuned KNN (Pipeline)
+knn_pipe = Pipeline([('scaler', StandardScaler()), ('clf', KNeighborsClassifier())])
 knn_param_grid = {
-    'n_neighbors': [5, 9, 13, 17, 21],
-    'weights': ['uniform', 'distance'],
-    'metric': ['euclidean', 'manhattan']
+    'clf__n_neighbors': [5, 9, 13, 17, 21],
+    'clf__weights': ['uniform', 'distance'],
+    'clf__metric': ['euclidean', 'manhattan']
 }
-grid_knn = GridSearchCV(KNeighborsClassifier(), knn_param_grid, cv=cv, scoring='roc_auc', n_jobs=-1)
-grid_knn.fit(X_train_scaled, y_train)
+grid_knn = GridSearchCV(knn_pipe, knn_param_grid, cv=cv, scoring=cv_scoring, refit='f1', n_jobs=-1)
+grid_knn.fit(X_train, y_train)
 knn_best = grid_knn.best_estimator_
-y_pred_knn_tuned = knn_best.predict(X_test_scaled)
-y_prob_knn_tuned = knn_best.predict_proba(X_test_scaled)[:, 1]
-evaluate_model("KNN", "Tuned", y_test, y_pred_knn_tuned, y_prob_knn_tuned)
-trained_models["KNN_Tuned"] = (knn_best, y_pred_knn_tuned, y_prob_knn_tuned)
-print(f"           Best KNN Params: {grid_knn.best_params_}")
+y_pred_knn_t, y_prob_knn_t = evaluate_and_record(
+    "KNN", "Tuned", knn_best, grid_knn.cv_results_, grid_knn.best_index_
+)
+trained_models["KNN_Tuned"] = (knn_best, y_pred_knn_t, y_prob_knn_t)
+print(f"           Best KNN Params: {grid_knn.best_params_} | Best CV F1 (best_score_): {grid_knn.best_score_:.4f}")
 
-# 2. Tuned Logistic Regression
-print("  [Tuning] Logistic Regression (GridSearchCV)...")
+# 2. Tuned Logistic Regression (Pipeline)
+lr_pipe = Pipeline([('scaler', StandardScaler()), ('clf', LogisticRegression(random_state=42, max_iter=1000))])
 lr_param_grid = {
-    'C': [0.01, 0.1, 1.0, 10.0],
-    'solver': ['liblinear', 'lbfgs'],
-    'class_weight': [None, 'balanced']
+    'clf__C': [0.01, 0.1, 1.0, 10.0],
+    'clf__solver': ['liblinear', 'lbfgs'],
+    'clf__class_weight': [None, 'balanced']
 }
-grid_lr = GridSearchCV(LogisticRegression(random_state=42, max_iter=1000),
-                       lr_param_grid, cv=cv, scoring='roc_auc', n_jobs=-1)
-grid_lr.fit(X_train_scaled, y_train)
+grid_lr = GridSearchCV(lr_pipe, lr_param_grid, cv=cv, scoring=cv_scoring, refit='f1', n_jobs=-1)
+grid_lr.fit(X_train, y_train)
 lr_best = grid_lr.best_estimator_
-y_pred_lr_tuned = lr_best.predict(X_test_scaled)
-y_prob_lr_tuned = lr_best.predict_proba(X_test_scaled)[:, 1]
-evaluate_model("Logistic Regression", "Tuned", y_test, y_pred_lr_tuned, y_prob_lr_tuned)
-trained_models["LR_Tuned"] = (lr_best, y_pred_lr_tuned, y_prob_lr_tuned)
-print(f"           Best LR Params: {grid_lr.best_params_}")
+y_pred_lr_t, y_prob_lr_t = evaluate_and_record(
+    "Logistic Regression", "Tuned", lr_best, grid_lr.cv_results_, grid_lr.best_index_
+)
+trained_models["LR_Tuned"] = (lr_best, y_pred_lr_t, y_prob_lr_t)
+print(f"           Best LR Params:  {grid_lr.best_params_} | Best CV F1 (best_score_): {grid_lr.best_score_:.4f}")
 
 # 3. Tuned Random Forest
-print("  [Tuning] Random Forest (GridSearchCV)...")
 rf_param_grid = {
     'n_estimators': [100, 200],
     'max_depth': [6, 10, None],
     'min_samples_split': [2, 5],
     'class_weight': [None, 'balanced']
 }
-grid_rf = GridSearchCV(RandomForestClassifier(random_state=42),
-                       rf_param_grid, cv=cv, scoring='roc_auc', n_jobs=-1)
+grid_rf = GridSearchCV(RandomForestClassifier(random_state=42), rf_param_grid,
+                       cv=cv, scoring=cv_scoring, refit='f1', n_jobs=-1)
 grid_rf.fit(X_train, y_train)
 rf_best = grid_rf.best_estimator_
-y_pred_rf_tuned = rf_best.predict(X_test)
-y_prob_rf_tuned = rf_best.predict_proba(X_test)[:, 1]
-evaluate_model("Random Forest", "Tuned", y_test, y_pred_rf_tuned, y_prob_rf_tuned)
-trained_models["RF_Tuned"] = (rf_best, y_pred_rf_tuned, y_prob_rf_tuned)
-print(f"           Best RF Params: {grid_rf.best_params_}")
+y_pred_rf_t, y_prob_rf_t = evaluate_and_record(
+    "Random Forest", "Tuned", rf_best, grid_rf.cv_results_, grid_rf.best_index_
+)
+trained_models["RF_Tuned"] = (rf_best, y_pred_rf_t, y_prob_rf_t)
+print(f"           Best RF Params:  {grid_rf.best_params_} | Best CV F1 (best_score_): {grid_rf.best_score_:.4f}")
 
 
 # ------------------------------------------------------------------------------
-# 6. MODEL COMPARISON, METRICS EXPORT & DIAGNOSTIC VISUALIZATIONS
+# 6. BENCHMARK SUMMARY, THRESHOLD/COST SENSITIVITY & DIAGNOSTIC PLOTS
 # ------------------------------------------------------------------------------
 print("\n" + "=" * 80)
-print("TASK 2: RESULTS SUMMARY & MODEL COMPARISON")
+print("TASK 2: RESULTS SUMMARY, THRESHOLD & COST SENSITIVITY ANALYSIS")
 print("=" * 80)
 
 results_df = pd.DataFrame(results)
 results_df.to_csv("model_comparison_results.csv", index=False)
 print("\n[SUMMARY TABLE: MODEL BENCHMARK COMPARISON]")
-print(results_df.to_string(index=False))
-print("\n[Exported] Saved metrics to 'model_comparison_results.csv'")
+print(results_df[['Model', 'Setting', 'CV_F1_Mean', 'CV_AUC_Mean', 'Accuracy',
+                  'Precision', 'Recall', 'F1-Score', 'ROC-AUC', 'PR-AUC',
+                  'Expected_Cost_USD']].to_string(index=False))
 
-# Figure 5: Confusion Matrices Comparison (Baseline vs. Tuned)
+# Threshold & Cost Sensitivity Analysis for Tuned LR vs. Tuned RF
+threshold_rows = []
+for m_label, key in [("Tuned Logistic Regression", "LR_Tuned"), ("Tuned Random Forest", "RF_Tuned")]:
+    _, _, y_prob = trained_models[key]
+    for thresh in [0.30, 0.40, 0.50, 0.60]:
+        y_hat = (y_prob >= thresh).astype(int)
+        tn, fp, fn, tp = confusion_matrix(y_test, y_hat).ravel()
+        cost = fn * COST_FN + fp * COST_FP
+        threshold_rows.append({
+            'Model': m_label,
+            'Threshold': thresh,
+            'Accuracy': accuracy_score(y_test, y_hat),
+            'Precision': precision_score(y_test, y_hat, zero_division=0),
+            'Recall': recall_score(y_test, y_hat, zero_division=0),
+            'F1-Score': f1_score(y_test, y_hat, zero_division=0),
+            'TP': tp,
+            'FN': fn,
+            'FP': fp,
+            'Expected_Cost_USD': cost
+        })
+
+threshold_df = pd.DataFrame(threshold_rows)
+threshold_df.to_csv("threshold_cost_analysis.csv", index=False)
+print(f"\n[THRESHOLD & COST ANALYSIS] (FN = ${COST_FN}, FP = ${COST_FP}; Dummy Cost = ${374 * COST_FN:,})")
+print(threshold_df.to_string(index=False))
+
+# Figure 5: Confusion Matrices Comparison (Baseline vs. F1-Tuned)
 fig, axes = plt.subplots(2, 3, figsize=(15, 9))
 models_to_plot = [
     ("KNN (Baseline)", "KNN_Baseline"),
     ("Logistic Reg (Baseline)", "LR_Baseline"),
     ("Random Forest (Baseline)", "RF_Baseline"),
-    ("KNN (Tuned)", "KNN_Tuned"),
-    ("Logistic Reg (Tuned)", "LR_Tuned"),
-    ("Random Forest (Tuned)", "RF_Tuned")
+    ("KNN (Tuned - F1)", "KNN_Tuned"),
+    ("Logistic Reg (Tuned - F1)", "LR_Tuned"),
+    ("Random Forest (Tuned - F1)", "RF_Tuned")
 ]
 
 for idx, (title, key) in enumerate(models_to_plot):
-    row = idx // 3
-    col = idx % 3
+    row, col = idx // 3, idx % 3
     _, y_pred, _ = trained_models[key]
     cm = confusion_matrix(y_test, y_pred)
     sns.heatmap(cm, annot=True, fmt='d', cmap='Blues', cbar=False, ax=axes[row, col],
@@ -553,14 +638,14 @@ for idx, (title, key) in enumerate(models_to_plot):
     axes[row, col].set_xticklabels(['No Churn (0)', 'Churn (1)'])
     axes[row, col].set_yticklabels(['No Churn (0)', 'Churn (1)'])
 
-plt.suptitle("Figure 5: Confusion Matrix Comparison Across Models & Settings", fontsize=14, weight='bold')
+plt.suptitle("Figure 5: Confusion Matrix Comparison Across Baseline & F1-Tuned Models", fontsize=14, weight='bold')
 plt.savefig("figures/fig5_confusion_matrices.png", dpi=300)
 plt.close()
 print("      [Saved] figures/fig5_confusion_matrices.png")
 
-# Figure 6: ROC Curves Comparison
-plt.figure(figsize=(9, 6))
-colors = {
+# Figure 6: Side-by-Side ROC Curves & Precision-Recall Curves
+fig, axes = plt.subplots(1, 2, figsize=(15, 6))
+curve_styles = {
     'KNN_Baseline': ('#55A868', '--', 'KNN (Baseline)'),
     'LR_Baseline': ('#4C72B0', '--', 'Logistic Regression (Baseline)'),
     'RF_Baseline': ('#C44E52', '--', 'Random Forest (Baseline)'),
@@ -569,55 +654,95 @@ colors = {
     'RF_Tuned': ('#d62728', '-', 'Random Forest (Tuned)')
 }
 
-for key, (color, linestyle, label) in colors.items():
+# Panel A: ROC Curves
+for key, (color, ls, label) in curve_styles.items():
     _, _, y_prob = trained_models[key]
     fpr, tpr, _ = roc_curve(y_test, y_prob)
     auc_val = roc_auc_score(y_test, y_prob)
-    plt.plot(fpr, tpr, label=f"{label} (AUC = {auc_val:.4f})", color=color, linestyle=linestyle, lw=2)
+    axes[0].plot(fpr, tpr, label=f"{label} (AUC = {auc_val:.4f})", color=color, linestyle=ls, lw=2)
+axes[0].plot([0, 1], [0, 1], 'k:', lw=1.5, label='Dummy / Chance (AUC = 0.5000)')
+axes[0].set_xlim([0.0, 1.0])
+axes[0].set_ylim([0.0, 1.04])
+axes[0].set_xlabel("False Positive Rate (1 - Specificity)", fontsize=11)
+axes[0].set_ylabel("True Positive Rate (Recall)", fontsize=11)
+axes[0].set_title("Receiver Operating Characteristic (ROC) Curves", fontsize=12, weight='bold')
+axes[0].legend(loc="lower right", fontsize=8.8)
 
-plt.plot([0, 1], [0, 1], 'k:', lw=1.5, label='Random Chance (AUC = 0.5000)')
-plt.xlim([0.0, 1.0])
-plt.ylim([0.0, 1.05])
-plt.xlabel("False Positive Rate (1 - Specificity)", fontsize=11)
-plt.ylabel("True Positive Rate (Recall / Sensitivity)", fontsize=11)
-plt.title("Figure 6: Receiver Operating Characteristic (ROC) Curves", fontsize=13, weight='bold')
-plt.legend(loc="lower right", fontsize=10)
-plt.savefig("figures/fig6_roc_curves.png", dpi=300)
+# Panel B: Precision-Recall Curves
+for key, (color, ls, label) in curve_styles.items():
+    _, _, y_prob = trained_models[key]
+    prec_curve, rec_curve, _ = precision_recall_curve(y_test, y_prob)
+    ap_val = average_precision_score(y_test, y_prob)
+    axes[1].plot(rec_curve, prec_curve, label=f"{label} (PR-AUC = {ap_val:.4f})", color=color, linestyle=ls, lw=2)
+axes[1].axhline(y_test.mean(), color='k', linestyle=':', lw=1.5, label=f'Dummy Prevalence ({y_test.mean():.4f})')
+axes[1].set_xlim([0.0, 1.0])
+axes[1].set_ylim([0.0, 1.04])
+axes[1].set_xlabel("Recall (Sensitivity)", fontsize=11)
+axes[1].set_ylabel("Precision", fontsize=11)
+axes[1].set_title("Precision-Recall (PR) Curves", fontsize=12, weight='bold')
+axes[1].legend(loc="lower left", fontsize=8.8)
+
+plt.suptitle("Figure 6: ROC and Precision-Recall Curves Across Models & Settings", fontsize=14, weight='bold')
+plt.savefig("figures/fig6_roc_and_pr_curves.png", dpi=300)
 plt.close()
-print("      [Saved] figures/fig6_roc_curves.png")
+print("      [Saved] figures/fig6_roc_and_pr_curves.png")
 
 
 # ------------------------------------------------------------------------------
-# 7. TASK 3: EXPLAINABILITY (FEATURE IMPORTANCE) & AI ETHICS FAIRNESS AUDIT
+# 7. TASK 3: GINI vs. PERMUTATION IMPORTANCE & EQUALIZED ODDS FAIRNESS AUDIT
 # ------------------------------------------------------------------------------
 print("\n" + "=" * 80)
-print("TASK 3: AI ETHICS AUDIT & FEATURE IMPORTANCE")
+print("TASK 3: EXPLAINABILITY (GINI vs. PERMUTATION) & FAIRNESS AUDIT")
 print("=" * 80)
 
-# 7.1 Figure 7: Feature Importance from Tuned Random Forest Model
-rf_best_model, _, _ = trained_models["RF_Tuned"]
-importances = rf_best_model.feature_importances_
-feature_imp_df = pd.DataFrame({
+# 7.1 Gini Feature Importance vs. Unbiased Test-Set Permutation Importance
+rf_best_model = trained_models["RF_Tuned"][0]
+gini_df = pd.DataFrame({
     'Feature': X.columns,
-    'Importance': importances
-}).sort_values(by='Importance', ascending=False).head(10)
+    'Gini_Importance': rf_best_model.feature_importances_
+}).sort_values(by='Gini_Importance', ascending=False).head(10)
 
-plt.figure(figsize=(10, 5.2))
-sns.barplot(x='Importance', y='Feature', hue='Feature', data=feature_imp_df,
-            palette='viridis', legend=False)
-plt.title("Figure 7: Top 10 Most Important Features (Random Forest Tuned)", fontsize=13, weight='bold')
-plt.xlabel("Mean Decrease in Impurity (Gini Feature Importance)", fontsize=11)
-plt.ylabel("Feature Name", fontsize=11)
+perm_result = permutation_importance(
+    rf_best_model, X_test, y_test, n_repeats=15, random_state=42, scoring='roc_auc', n_jobs=-1
+)
+perm_df = pd.DataFrame({
+    'Feature': X.columns,
+    'Perm_Mean': perm_result.importances_mean,
+    'Perm_Std': perm_result.importances_std
+}).sort_values(by='Perm_Mean', ascending=False).head(10)
+
+print("\n[XAI] Top 10 Features — Gini (MDI):")
+print(gini_df.to_string(index=False))
+print("\n[XAI] Top 10 Features — Test-Set Permutation Importance (ROC-AUC Drop, 15 repeats):")
+print(perm_df.to_string(index=False))
+
+# Figure 7: Side-by-Side Gini vs. Permutation Importance
+fig, axes = plt.subplots(1, 2, figsize=(15, 5.5))
+
+sns.barplot(x='Gini_Importance', y='Feature', hue='Feature', data=gini_df,
+            ax=axes[0], palette='viridis', legend=False)
+axes[0].set_title("Gini Importance (Mean Decrease in Impurity)", fontsize=12, weight='bold')
+axes[0].set_xlabel("Gini Impurity Reduction", fontsize=11)
+axes[0].set_ylabel("Feature Name", fontsize=11)
+
+y_pos = np.arange(len(perm_df))
+colors_perm = sns.color_palette('magma', len(perm_df))
+axes[1].barh(y_pos, perm_df['Perm_Mean'], xerr=perm_df['Perm_Std'],
+             color=colors_perm, capsize=3, alpha=0.9)
+axes[1].set_yticks(y_pos)
+axes[1].set_yticklabels(perm_df['Feature'])
+axes[1].invert_yaxis()
+axes[1].set_title("Test-Set Permutation Importance (15 Repeats)", fontsize=12, weight='bold')
+axes[1].set_xlabel("Mean ROC-AUC Decrease (± 1 SD)", fontsize=11)
+axes[1].set_ylabel("")
+
+plt.suptitle("Figure 7: Gini vs. Permutation Feature Importance (Tuned Random Forest)", fontsize=14, weight='bold')
 plt.savefig("figures/fig7_feature_importance.png", dpi=300)
 plt.close()
 print("      [Saved] figures/fig7_feature_importance.png")
 
-print("\n[INFO] Top 10 Most Predictive Features for Churn:")
-for _, r in feature_imp_df.iterrows():
-    print(f"       - {r['Feature']:38s}: {r['Importance']:.4f}")
-
-# 7.2 AI Ethics: Demographic Subgroup Fairness Audit (Rates, TPR & FPR)
-print("\n[ETHICS AUDIT] Evaluating Model Fairness across Demographic Subgroups...")
+# 7.2 AI Ethics: Demographic Parity & Equalized Odds (TPR & FPR) Subgroup Audit
+print("\n[ETHICS AUDIT] Evaluating Demographic Parity & Equalized Odds (Tuned RF)...")
 test_subgroup = df.loc[X_test.index].copy()
 test_subgroup['Actual_Churn'] = y_test
 test_subgroup['Pred_Churn'] = trained_models["RF_Tuned"][1]
@@ -641,61 +766,45 @@ senior_stats = compute_subgroup_fairness(
 )
 gender_stats = compute_subgroup_fairness(test_subgroup, 'gender')
 
-print("\nDemographic Fairness Audit Table (Senior Citizen Status):")
+print("\nDemographic Fairness & Equalized Odds Audit (Senior Citizen Status):")
 print(senior_stats.to_string(index=False))
-print("\nDemographic Fairness Audit Table (Gender):")
+print("\nDemographic Fairness & Equalized Odds Audit (Gender):")
 print(gender_stats.to_string(index=False))
 
-# Figure 8: Fairness Audit Visualization (y-axis extended to 0.85, clean legend, bar labels)
-fig, axes = plt.subplots(1, 2, figsize=(13.5, 5.5))
+# Figure 8: Fairness Audit Visualization (Actual, Predicted, TPR & FPR — no clipping/overlap)
+fig, axes = plt.subplots(1, 2, figsize=(14.5, 5.6))
+metric_cols = ['Actual_Churn_Rate', 'Predicted_Churn_Rate', 'TPR_Recall', 'FPR']
+metric_labels = {
+    'Actual_Churn_Rate': 'Actual Churn',
+    'Predicted_Churn_Rate': 'Predicted Churn',
+    'TPR_Recall': 'TPR (Recall)',
+    'FPR': 'FPR'
+}
+bar_palette = ['#4C72B0', '#C44E52', '#55A868', '#DD8452']
 
-senior_melted = senior_stats.melt(
-    id_vars='SeniorCitizen',
-    value_vars=['Actual_Churn_Rate', 'Predicted_Churn_Rate'],
-    var_name='Metric', value_name='Rate'
-)
-senior_melted['Metric'] = senior_melted['Metric'].replace({
-    'Actual_Churn_Rate': 'Actual Churn Rate',
-    'Predicted_Churn_Rate': 'Predicted Churn Rate'
-})
+for ax, stats_df, col, xlabel, title in [
+    (axes[0], senior_stats, 'SeniorCitizen', 'Senior Citizen Status', 'Fairness Metrics by Senior Citizen Status'),
+    (axes[1], gender_stats, 'gender', 'Gender', 'Fairness Metrics by Gender')
+]:
+    melted = stats_df.melt(id_vars=col, value_vars=metric_cols, var_name='Metric', value_name='Rate')
+    melted['Metric'] = melted['Metric'].replace(metric_labels)
+    sns.barplot(x=col, y='Rate', hue='Metric', data=melted, ax=ax, palette=bar_palette)
+    ax.set_title(title, fontsize=12, weight='bold')
+    ax.set_xlabel(xlabel, fontsize=11)
+    ax.set_ylabel("Proportion / Rate", fontsize=11)
+    ax.set_ylim(0, 1.08)
+    ax.legend(title="", loc="upper left", ncol=2, frameon=True, fontsize=9)
+    for container in ax.containers:
+        ax.bar_label(container, fmt=lambda v: f"{v * 100:.1f}%", padding=3, fontsize=8.5, weight='bold')
 
-sns.barplot(x='SeniorCitizen', y='Rate', hue='Metric', data=senior_melted,
-            ax=axes[0], palette=['#4C72B0', '#C44E52'])
-axes[0].set_title("Actual vs. Predicted Churn by Senior Citizen Status", fontsize=12, weight='bold')
-axes[0].set_xlabel("Senior Citizen Status", fontsize=11)
-axes[0].set_ylabel("Churn Proportion", fontsize=11)
-axes[0].set_ylim(0, 0.85)
-axes[0].legend(title="", loc="upper left", frameon=True)
-for container in axes[0].containers:
-    axes[0].bar_label(container, fmt=lambda v: f"{v * 100:.1f}%", padding=3, fontsize=10, weight='bold')
-
-gender_melted = gender_stats.melt(
-    id_vars='gender',
-    value_vars=['Actual_Churn_Rate', 'Predicted_Churn_Rate'],
-    var_name='Metric', value_name='Rate'
-)
-gender_melted['Metric'] = gender_melted['Metric'].replace({
-    'Actual_Churn_Rate': 'Actual Churn Rate',
-    'Predicted_Churn_Rate': 'Predicted Churn Rate'
-})
-
-sns.barplot(x='gender', y='Rate', hue='Metric', data=gender_melted,
-            ax=axes[1], palette=['#4C72B0', '#C44E52'])
-axes[1].set_title("Actual vs. Predicted Churn by Gender", fontsize=12, weight='bold')
-axes[1].set_xlabel("Gender", fontsize=11)
-axes[1].set_ylabel("Churn Proportion", fontsize=11)
-axes[1].set_ylim(0, 0.85)
-axes[1].legend(title="", loc="upper left", frameon=True)
-for container in axes[1].containers:
-    axes[1].bar_label(container, fmt=lambda v: f"{v * 100:.1f}%", padding=3, fontsize=10, weight='bold')
-
-plt.suptitle("Figure 8: AI Ethics & Fairness Audit across Demographic Subgroups", fontsize=14, weight='bold')
+plt.suptitle("Figure 8: AI Ethics — Demographic Parity & Equalized Odds Audit (Tuned RF)", fontsize=14, weight='bold')
 plt.savefig("figures/fig8_ethics_fairness_audit.png", dpi=300)
 plt.close()
 print("      [Saved] figures/fig8_ethics_fairness_audit.png")
 
 print("\n" + "=" * 80)
 print("MACHINE LEARNING PIPELINE COMPLETED SUCCESSFULLY!")
-print("All 8 figures saved in 'figures/' and metrics saved in 'model_comparison_results.csv'.")
+print("Figures saved in 'figures/' | Metrics saved in 'model_comparison_results.csv'")
+print("and 'threshold_cost_analysis.csv'.")
 print("=" * 80)
 ```
