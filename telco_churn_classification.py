@@ -879,7 +879,12 @@ axes[1].plot(
     r_grid * 100, c_lr_r / 1000, lw=2.2, color="#1f77b4", label="Tuned LR (t*=0.25)"
 )
 axes[1].plot(
-    r_grid * 100, c_all_r / 1000, lw=1.8, color="#777777", ls="--", label="Flag-All"
+    r_grid * 100,
+    c_all_r / 1000,
+    lw=1.8,
+    color="#777777",
+    ls="--",
+    label="Flag-All (r-dependent)",
 )
 axes[1].axhline(
     dummy_noact_cost / 1000, color="#C44E52", ls=":", lw=1.8, label="No-Action ($187k)"
