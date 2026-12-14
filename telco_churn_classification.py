@@ -8,11 +8,11 @@ Models: Dummy (No-Action & Flag-All), KNN, Logistic Regression, Random Forest
 Tasks Covered:
   - Task 1: Data Quality Audit, Mann-Whitney U, Chi-Square/Cramer's V & EDA
   - Task 2: Leakage-Free Pipelines, 5-Fold Stratified CV, Expanded F1 Tuning,
-            Paired Bootstrap Tests, OOF Cost Thresholding, Top-K Lift,
-            70/30 Split Check & Isotonic Calibration
+            Paired Bootstrap Tests, OOF Cost Thresholding & Sensitivity,
+            Top-K Lift, 70/30 Split Check & Isotonic Calibration
   - Task 3: Gini vs. Permutation Importance, LR Standardized Odds Ratios,
             Bootstrap Fairness Audit (95% CI), Protected-Attribute Ablation,
-            and OOF Per-Group Equalized-Odds Post-Processing Mitigation
+            and OOF Equal-FPR Per-Group Post-Processing Mitigation
 ================================================================================
 """
 
@@ -646,19 +646,48 @@ for m_lbl, probs_m in [("Tuned LR", p_lr_np), ("Tuned RF", p_rf_np)]:
             f"Prec={prec_k:.1%}, Rec={rec_k:.1%}, Lift={prec_k / base_rate:.2f}x"
         )
 
-# 6.4 5-Fold Isotonic Calibration Check (Brier Score Before vs. After)
-cal_lr = CalibratedClassifierCV(trained_models["LR_Tuned"][0], method="isotonic", cv=5)
-cal_lr.fit(X_train, y_train)
-p_lr_cal = cal_lr.predict_proba(X_test)[:, 1]
-cal_rf = CalibratedClassifierCV(trained_models["RF_Tuned"][0], method="isotonic", cv=5)
-cal_rf.fit(X_train, y_train)
-p_rf_cal = cal_rf.predict_proba(X_test)[:, 1]
+# 6.4 5-Fold Isotonic Calibration Check & Bayes-Cutoff Sanity Check (50/500 = 0.10)
+cal_lr_est = CalibratedClassifierCV(
+    trained_models["LR_Tuned"][0], method="isotonic", cv=5
+)
+cal_rf_est = CalibratedClassifierCV(
+    trained_models["RF_Tuned"][0], method="isotonic", cv=5
+)
+cal_grid = np.round(np.arange(0.05, 0.51, 0.05), 2)
+for c_lbl, c_est in [("Calibrated LR", cal_lr_est), ("Calibrated RF", cal_rf_est)]:
+    c_oof = cross_val_predict(
+        c_est, X_train, y_train, cv=cv, method="predict_proba", n_jobs=-1
+    )[:, 1]
+    t_cal_best, c_cal_best = min(
+        ((t, compute_cost(y_train, (c_oof >= t).astype(int))[0]) for t in cal_grid),
+        key=lambda z: z[1],
+    )
+    c_est.fit(X_train, y_train)
+    p_te_c = c_est.predict_proba(X_test)[:, 1]
+    c_te_val, _ = compute_cost(y_test, (p_te_c >= t_cal_best).astype(int))
+    print(
+        f"  [{c_lbl}] OOF best t*={t_cal_best:.2f} "
+        f"(${c_cal_best / len(y_train):.2f}/cust) | Test Cost=${c_te_val:,}"
+    )
+
+p_lr_cal = cal_lr_est.predict_proba(X_test)[:, 1]
+p_rf_cal = cal_rf_est.predict_proba(X_test)[:, 1]
 b_lr_0, b_lr_1 = brier_score_loss(y_test, p_lr_np), brier_score_loss(y_test, p_lr_cal)
 b_rf_0, b_rf_1 = brier_score_loss(y_test, p_rf_np), brier_score_loss(y_test, p_rf_cal)
 print(
-    f"\n[ISOTONIC CALIBRATION] Tuned LR Brier: {b_lr_0:.4f} -> {b_lr_1:.4f} | "
-    f"Tuned RF Brier: {b_rf_0:.4f} -> {b_rf_1:.4f}"
+    f"[ISOTONIC BRIER] Tuned LR: {b_lr_0:.4f} -> {b_lr_1:.4f} | "
+    f"Tuned RF: {b_rf_0:.4f} -> {b_rf_1:.4f}"
 )
+
+# 6.5 Partial-Retention Offer-Success Sensitivity & Break-Even Rate (Tuned LR @ t*)
+lr_row = test_opt_df.loc[test_opt_df["Model"] == "Tuned LR"].iloc[0]
+tp_lr, fn_lr, fp_lr = int(lr_row["TP"]), int(lr_row["FN"]), int(lr_row["FP"])
+be_rate = (COST_OFFER * (tp_lr + fp_lr)) / (COST_FN * tp_lr)
+print(f"\n[OFFER-SUCCESS SENSITIVITY] Break-even vs. No-Action: r = {be_rate:.1%}")
+for r_val in (0.30, 0.50, 1.00):
+    c_r = COST_FN * fn_lr + COST_FN * (1.0 - r_val) * tp_lr + COST_OFFER * (tp_lr + fp_lr)
+    sav_r = (dummy_noact_cost - c_r) / dummy_noact_cost * 100.0
+    print(f"  r={r_val:.2f}: Tuned LR Cost=${c_r:,.0f} (vs. No-Action: {sav_r:+.1f}%)")
 
 # Figure 5: Confusion matrices comparison (at default 0.50 cutoff)
 fig, axes = plt.subplots(2, 3, figsize=(15, 8.8))
@@ -755,6 +784,19 @@ axes[1].set_xlabel("Recall (Sensitivity)")
 axes[1].set_ylabel("Precision")
 axes[1].legend(loc="lower left", fontsize=8.3)
 
+frac_lr_cal, mean_lr_cal = calibration_curve(
+    y_test, p_lr_cal, n_bins=8, strategy="uniform"
+)
+axes[2].plot(
+    mean_lr_cal,
+    frac_lr_cal,
+    marker="^",
+    ms=4.5,
+    label=f"LR (Isotonic, Brier={b_lr_1:.3f})",
+    color="#17becf",
+    ls="-.",
+    lw=1.9,
+)
 frac_rf_cal, mean_rf_cal = calibration_curve(
     y_test, p_rf_cal, n_bins=8, strategy="uniform"
 )
@@ -763,7 +805,7 @@ axes[2].plot(
     frac_rf_cal,
     marker="s",
     ms=4.5,
-    label=f"RF (Isotonic, Brier={brier_score_loss(y_test, p_rf_cal):.3f})",
+    label=f"RF (Isotonic, Brier={b_rf_1:.3f})",
     color="#9467bd",
     ls="-.",
     lw=1.9,
@@ -772,7 +814,7 @@ axes[2].plot([0, 1], [0, 1], "k:", lw=1.4, label="Perfect Calibration")
 axes[2].set_title("Calibration Curves (Reliability)", weight="bold")
 axes[2].set_xlabel("Mean Predicted Probability")
 axes[2].set_ylabel("Observed Churn Fraction")
-axes[2].legend(loc="upper left", fontsize=8.3)
+axes[2].legend(loc="upper left", fontsize=7.8)
 
 plt.suptitle(
     "Figure 6: ROC, Precision-Recall, and Calibration Diagnostics Across Models",
@@ -782,6 +824,92 @@ plt.suptitle(
 plt.savefig("figures/fig6_roc_pr_calibration.png", dpi=300)
 plt.close()
 
+# Figure 7: OOF Cost-vs-Threshold Curve & Partial-Retention Break-Even Sensitivity
+oof_df = pd.DataFrame(oof_rows)
+fig, axes = plt.subplots(1, 2, figsize=(14.2, 4.9))
+
+for m_lbl, col, mk in [("Tuned LR", "#1f77b4", "o"), ("Tuned RF", "#d62728", "s")]:
+    sub = oof_df[oof_df["Model"] == m_lbl]
+    axes[0].plot(
+        sub["Threshold"],
+        sub["OOF_Cost_Per_Cust"],
+        marker=mk,
+        lw=2.1,
+        color=col,
+        label=m_lbl,
+    )
+    b_row = sub.loc[sub["OOF_Cost_Per_Cust"].idxmin()]
+    axes[0].scatter(
+        [b_row["Threshold"]],
+        [b_row["OOF_Cost_Per_Cust"]],
+        s=95,
+        color=col,
+        zorder=5,
+        edgecolor="black",
+    )
+    ann_txt = (
+        f"{m_lbl.split()[1]} t*={b_row['Threshold']:.2f}\n"
+        f"(${b_row['OOF_Cost_Per_Cust']:.2f})"
+    )
+    axes[0].annotate(
+        ann_txt,
+        (b_row["Threshold"], b_row["OOF_Cost_Per_Cust"]),
+        xytext=(36, -24) if "LR" in m_lbl else (-32, -28),
+        textcoords="offset points",
+        ha="center",
+        fontsize=8.5,
+        weight="bold",
+        color=col,
+    )
+
+axes[0].axvspan(0.15, 0.30, color="#d62728", alpha=0.07, label="RF flat band (~$1)")
+axes[0].axhline(
+    COST_OFFER, color="#555555", ls="--", lw=1.4, label=f"Flag-All (${COST_OFFER}/cust)"
+)
+axes[0].set_title("Out-of-Fold Cost vs. Threshold (X_train)", weight="bold")
+axes[0].set_xlabel("Decision Threshold")
+axes[0].set_ylabel("Expected Cost per Customer ($)")
+axes[0].set_ylim(34, 72)
+axes[0].legend(loc="upper left", fontsize=8.5)
+
+r_grid = np.linspace(0.0, 1.0, 101)
+c_lr_r = (COST_FN * fn_lr + COST_FN * (1 - r_grid) * tp_lr + COST_OFFER * (tp_lr + fp_lr))
+c_all_r = COST_FN * (1 - r_grid) * int(y_test.sum()) + dummy_all_cost
+axes[1].plot(
+    r_grid * 100, c_lr_r / 1000, lw=2.2, color="#1f77b4", label="Tuned LR (t*=0.25)"
+)
+axes[1].plot(
+    r_grid * 100, c_all_r / 1000, lw=1.8, color="#777777", ls="--", label="Flag-All"
+)
+axes[1].axhline(
+    dummy_noact_cost / 1000, color="#C44E52", ls=":", lw=1.8, label="No-Action ($187k)"
+)
+axes[1].axvline(be_rate * 100, color="#2ca02c", ls="-.", lw=1.4)
+axes[1].scatter(
+    [be_rate * 100], [dummy_noact_cost / 1000], s=80, color="#2ca02c", zorder=5
+)
+axes[1].annotate(
+    f"Break-even\nr = {be_rate * 100:.1f}%",
+    (be_rate * 100, dummy_noact_cost / 1000),
+    xytext=(-78, -34),
+    textcoords="offset points",
+    fontsize=8.8,
+    weight="bold",
+    color="#1f7a1f",
+)
+axes[1].set_title("Partial-Retention Sensitivity on X_test", weight="bold")
+axes[1].set_xlabel("Offer Acceptance / Retention Rate r (%)")
+axes[1].set_ylabel("Total Test Cost ($ Thousands)")
+axes[1].legend(loc="lower left", fontsize=8.5)
+
+plt.suptitle(
+    "Figure 7: OOF Cost-Threshold Curve and Partial-Retention Break-Even Analysis",
+    fontsize=13,
+    weight="bold",
+)
+plt.savefig("figures/fig7_oof_cost_curve.png", dpi=300)
+plt.close()
+
 # ------------------------------------------------------------------------------
 # 7. TASK 3: EXPLAINABILITY (RF & LR), FAIRNESS AUDIT, ABLATION & MITIGATION
 # ------------------------------------------------------------------------------
@@ -789,7 +917,7 @@ print("\n" + "=" * 80)
 print("TASK 3: EXPLAINABILITY, BOOTSTRAP FAIRNESS, ABLATION & MITIGATION")
 print("=" * 80)
 
-# 7.1 Figure 7: 3-Panel Explainability (RF Gini | RF Permutation | LR Coefs)
+# 7.1 Figure 8: 3-Panel Explainability (RF Gini | RF Permutation | LR Coefs)
 rf_best = trained_models["RF_Tuned"][0]
 lr_best = trained_models["LR_Tuned"][0]
 
@@ -857,11 +985,11 @@ axes[2].set_title("Tuned LR Standardized Coefficients", weight="bold")
 axes[2].set_xlabel("Log-Odds Coef (+ Increases Churn)")
 
 plt.suptitle(
-    "Figure 7: Model Explainability — RF Gini, RF Permutation, and Tuned LR Coefficients",
+    "Figure 8: Model Explainability — RF Gini, RF Permutation, and Tuned LR Coefficients",
     fontsize=13.5,
     weight="bold",
 )
-plt.savefig("figures/fig7_explainability_rf_lr.png", dpi=300)
+plt.savefig("figures/fig8_explainability_rf_lr.png", dpi=300)
 plt.close()
 
 # 7.2 Bootstrap Fairness Audit (95% CI), Protected-Attribute Ablation & Mitigation
@@ -1001,7 +1129,7 @@ print(
     f"| TPRGap={fb_lr_gen['tpr'][0]*100:+.2f}pp | FPRGap={fb_lr_gen['fpr'][0]*100:+.2f}pp"
 )
 
-# Figure 8: Senior Fairness Before vs. After Mitigation (Recommended LR & RF)
+# Figure 9: Senior Fairness Before vs. After Equal-FPR Mitigation (LR & RF)
 fb_lr_b = fairness_bootstrap(y_test, yp_lr_bef, sen_te)
 fb_lr_a = fairness_bootstrap(y_test, yp_lr_aft, sen_te)
 fb_rf_b = fairness_bootstrap(y_test, yp_rf_bef, sen_te)
@@ -1054,7 +1182,7 @@ for ax, fb_b, fb_a, title in [
         capsize=4,
         color="#4C72B0",
         alpha=0.88,
-        label="After OOF Per-Group Thresholding",
+        label="After Equal-FPR Per-Group Thresholding",
     )
     ax.axhline(0, color="black", lw=1.0)
     ax.set_xticks(x_idx)
@@ -1084,13 +1212,13 @@ for ax, fb_b, fb_a, title in [
         )
 
 plt.suptitle(
-    "Figure 8: Senior Citizen Fairness Disparities Before vs. After Mitigation (95% CI)",
-    fontsize=13.5,
+    "Figure 9: Senior Fairness Before vs. After Equal-FPR Mitigation (95% CI)",
+    fontsize=13,
     weight="bold",
 )
-plt.savefig("figures/fig8_ethics_fairness_mitigation.png", dpi=300)
+plt.savefig("figures/fig9_ethics_fairness_mitigation.png", dpi=300)
 plt.close()
 
 print("\n" + "=" * 80)
-print("PIPELINE COMPLETED SUCCESSFULLY! ALL 8 FIGURES & CSVS EXPORTED.")
+print("PIPELINE COMPLETED SUCCESSFULLY! ALL 9 FIGURES & CSVS EXPORTED.")
 print("=" * 80)
