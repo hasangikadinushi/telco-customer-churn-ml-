@@ -2,7 +2,7 @@
 
 **Module**: Machine Learning — Individual Coursework (Part 01)  
 **Author**: Dinushi Hasangika  
-**Project Git Repository**: [https://github.com/hasangikadinushi/telco-customer-churn-ml-](https://github.com/hasangikadinushi/telco-customer-churn-ml-) (Tag: `v1.0-submission`)  
+**Project Git Repository**: [https://github.com/hasangikadinushi/telco-customer-churn-ml-](https://github.com/hasangikadinushi/telco-customer-churn-ml-) (Tag: `v1.1-submission`)  
 
 ---
 
@@ -12,12 +12,12 @@ In accordance with the coursework brief (AI Use Scale, page 10 — *Level 5: Ful
 ---
 
 ## Executive Summary
-Subscriber retention is vital in telecommunications, where acquisition costs vastly exceed retention expenses. This study builds a Git-governed, leakage-free binary classification pipeline on the IBM sample Telco Customer Churn corpus ($N = 7,043$). Following EDA with Mann-Whitney U and $\chi^2$/Cramér's V testing, two trivial `DummyClassifier` baselines (**No-Action** \$187,000; **Flag-All** \$70,450), KNN, Logistic Regression (LR), and Random Forest (RF) were evaluated across baseline and expanded F1-aligned 5-fold stratified CV settings with `StandardScaler` inside `Pipeline` objects. Tuned RF (`0.639 ± 0.014` CV F1; `0.625` test F1) and Tuned LR (`0.631 ± 0.019` CV F1; `0.619` test F1) overlap within 1 SD on CV and show no statistically significant paired-bootstrap F1 or cost difference. Under a corrected 10:1 cost model (`500·FN + 50·(TP + FP)`), leakage-free out-of-fold (OOF) thresholding selects interior minima `t* = 0.25` for Tuned LR (test cost \$53,600, 96.5% recall—saving **23.9%** vs. Flag-All and **71.3%** vs. No-Action) and `t* = 0.20` for Tuned RF (\$55,550; saving **21.1%** vs. Flag-All). Isotonic calibration resolves probability distortion (RF Brier `0.159 → 0.136`; LR `0.156 → 0.142`), and fairness auditing documents both OOF per-group mitigation (`+26.9 → +6.0 pp` senior FPR point estimate, CI spans 0) and its offer-reduction and legal trade-offs.
+Subscriber retention is vital in telecommunications, where acquisition costs vastly exceed retention expenses. This study builds a Git-governed, leakage-free binary classification pipeline on the IBM sample Telco Customer Churn corpus ($N = 7,043$). Following EDA with Mann-Whitney U and $\chi^2$/Cramér's V testing, two trivial `DummyClassifier` baselines (**No-Action** \$187,000; **Flag-All** \$70,450), KNN, Logistic Regression (LR), and Random Forest (RF) were evaluated across baseline and expanded F1-aligned 5-fold stratified CV settings with `StandardScaler` inside `Pipeline` objects. Tuned RF (`0.639 ± 0.014` CV F1; `0.625` test F1) and Tuned LR (`0.631 ± 0.019` CV F1; `0.619` test F1) overlap within 1 SD on CV and show no statistically significant paired-bootstrap F1 or cost difference. Under a 10:1 cost model (`500·FN + 50·(TP + FP)`), leakage-free out-of-fold (OOF) thresholding selects interior minima `t* = 0.25` for Tuned LR (test cost \$53,600, 96.5% recall—saving **23.9%** vs. Flag-All and **71.3%** vs. No-Action, with a **26.1%** break-even offer-acceptance rate) and `t* = 0.20` for Tuned RF (\$55,550; saving **21.1%** vs. Flag-All). Isotonic calibration reduces probability distortion on the test split (RF Brier `0.159 → 0.136`; LR `0.156 → 0.142`) and shifts both OOF optima to the theoretical `0.10` Bayes cutoff. Fairness auditing evaluates OOF equal-FPR per-group thresholding (`+26.9 → +6.0 pp` senior FPR point estimate, CI spans 0) alongside its offer-reduction and legal trade-offs.
 
 ---
 
 ## 1. Introduction & Problem Formulation
-Telecom churn erodes recurring revenue; acquiring a subscriber costs five to twenty-five times more than retaining one (Gallo, 2014). Formally, churn prediction is supervised binary classification: given $\mathcal{D} = \{(\mathbf{x}_i, y_i)\}_{i=1}^N$ with $\mathbf{x}_i \in \mathbb{R}^D$ and $y_i \in \{0, 1\}$, learn $f: \mathbb{R}^D \to \{0, 1\}$. Asymmetric costs—missing a churner (FN) loses lifetime value while issuing an offer carries a smaller unit cost—demand imbalance-robust, cost-sensitive evaluation beyond accuracy.
+Telecom churn erodes recurring revenue; acquiring a subscriber costs five to twenty-five times more than retaining one (Gallo, 2014). Formally, churn prediction is supervised binary classification: given $\mathcal{D} = \{(\mathbf{x}_i, y_i)\}_{i=1}^N$ with $\mathbf{x}_i \in \mathbb{R}^D$ and $y_i \in \{0, 1\}$, learn $f: \mathbb{R}^D \to \{0, 1\}$. Asymmetric costs—missing a churner (FN) outweighs a retention offer—demand imbalance-robust, cost-sensitive evaluation beyond accuracy.
 
 ---
 
@@ -25,8 +25,8 @@ Telecom churn erodes recurring revenue; acquiring a subscriber costs five to twe
 
 ### 2.1 Dataset Composition, Quality Audit & Feature Types
 The IBM sample Telco corpus (Blastchar, 2018) contains $N = 7,043$ accounts and 21 attributes:
-* **Feature Split**: Dropping `customerID` (7,043 unique IDs) and target `Churn` leaves 19 predictors: **4 numerical** (`tenure`, `MonthlyCharges`, `TotalCharges`, binary `SeniorCitizen`) and **15 categorical** (demographics, phone/internet services, security/streaming add-ons, `Contract`, `PaperlessBilling`, `PaymentMethod`).
-* **Missing Values, Duplicates & Outliers**: `TotalCharges` had 11 blank spaces (`tenure = 0`; 0 explicit `NaN`s), coerced to `float64` and imputed with `0.0`. Auditing found **0 exact duplicates**, **22 feature-level duplicates** excluding `customerID` (retained as valid accounts), and **0 IQR outliers** ($1.5 \times \text{IQR}$) across `tenure` (0–72, median 29), `MonthlyCharges` (\$18.25–\$118.75, median \$70.35), and `TotalCharges` (\$0–\$8,684.80, median \$1,394.55; right-skewed).
+* **Feature Split**: Dropping `customerID` (7,043 unique IDs) and target `Churn` leaves 19 predictors: **4 numerical** (`tenure`, `MonthlyCharges`, `TotalCharges`, binary `SeniorCitizen`) and **15 categorical** (demographics, phone/internet services, add-ons, `Contract`, `PaperlessBilling`, `PaymentMethod`).
+* **Missing Values, Duplicates & Outliers**: `TotalCharges` had 11 blank spaces (`tenure = 0`; 0 explicit `NaN`s), coerced to `float64` and imputed with `0.0`. Auditing found **0 exact duplicates**, **22 non-ID duplicates** (retained as valid accounts), and **0 outliers** ($1.5\times\text{IQR}$) across `tenure` (0–72, med 29), `MonthlyCharges` (\$18.25–\$118.75, med \$70.35), and `TotalCharges` (\$0–\$8,684.80, med \$1,394.55).
 
 ### 2.2 Class Distribution & Imbalance
 Classes are imbalanced—**5,174 retained (73.46%)** vs. **1,869 churned (26.54%)** (Figure 1)—making accuracy deceptive.
@@ -41,7 +41,7 @@ Classes are imbalanced—**5,174 retained (73.46%)** vs. **1,869 churned (26.54%
 
 ![Figure 3: Financial Burden and Categorical Churn Drivers (Chi-Square p < 0.001)](figures/fig3_charges_and_categorical_churn.png)
 
-* **Numeric & Categorical Tests (Figure 3)**: Churned accounts had shorter tenure (median 10 vs. 38 mo), higher monthly bills (\$79.65 vs. \$64.43), and lower total charges (\$704 vs. \$1,680; Mann-Whitney U, all $p < 0.001$). Chi-square tests (all $p < 0.001$) confirmed: `Contract` (Cramér's $V = 0.41$, $\chi^2 = 1184.6$), `OnlineSecurity` ($V = 0.35$; 41.8% without vs. 14.6% with), `TechSupport` ($V = 0.34$; 41.6% vs. 15.2%), `InternetService` ($V = 0.32$; Fiber optic 41.9%), `PaymentMethod` ($V = 0.30$; Electronic check **45.3%** vs. 15.2%–19.1%), and `PaperlessBilling` ($V = 0.19$; 33.6%).
+* **Numeric & Categorical Tests (Figure 3)**: Churned accounts had shorter tenure (median 10 vs. 38 mo), higher bills (\$79.65 vs. \$64.43), and lower total charges (\$704 vs. \$1,680; Mann-Whitney U, all $p < 0.001$). Chi-square tests (all $p < 0.001$) confirmed: `Contract` (Cramér's $V = 0.41$, $\chi^2 = 1184.6$), `OnlineSecurity` ($V = 0.35$; 41.8% vs. 14.6%), `TechSupport` ($V = 0.34$; 41.6% vs. 15.2%), `InternetService` ($V = 0.32$; Fiber optic 41.9%), `PaymentMethod` ($V = 0.30$; Electronic check **45.3%** vs. 15.2%–19.1%), and `PaperlessBilling` ($V = 0.19$; 33.6%).
 
 ![Figure 4: Correlation Heatmap of Numerical Features and Churn](figures/fig4_correlation_heatmap.png)
 
@@ -53,25 +53,25 @@ Classes are imbalanced—**5,174 retained (73.46%)** vs. **1,869 churned (26.54%
 
 ### 3.1 Leakage-Free Preprocessing & Imbalance Handling
 Built in Python 3.14.3 / Scikit-Learn 1.9.0 (Pedregosa et al., 2011):
-1. **Encoding**: Mapped `Churn` to $\{0, 1\}$ and One-Hot Encoded all 15 categoricals (`drop_first=True`) into 30 predictors (4 numeric, 26 binary).
+1. **Encoding**: Mapped `Churn` to $\{0, 1\}$ and One-Hot Encoded 15 categoricals (`drop_first=True`) into 30 predictors (4 numeric, 26 binary).
 2. **Stratified Split**: 80/20 split ($N_{\text{train}} = 5,634$; $N_{\text{test}} = 1,409$; `stratify=y`, `random_state=42`) preserving 26.54% churn.
-3. **Leakage-Free `Pipeline` Scaling**: Wrapped `StandardScaler` ($z = (x-\mu)/\sigma$) inside KNN/LR `Pipeline` objects so scaling fits strictly within each CV training fold.
-4. **Class Imbalance**: Avoiding SMOTE (Chawla et al., 2002), which interpolates fractional one-hot dummies, LR/RF grids searched `class_weight='balanced'` alongside OOF thresholding.
+3. **Leakage-Free `Pipeline` Scaling**: Wrapped `StandardScaler` ($z = (x-\mu)/\sigma$) inside KNN/LR `Pipeline` objects so scaling fits strictly inside each CV fold.
+4. **Class Imbalance**: Avoiding SMOTE (Chawla et al., 2002), which interpolates fractional dummies, LR/RF grids searched `class_weight='balanced'` alongside OOF thresholding.
 
 ### 3.2 Selected Classification Algorithms
-Two `DummyClassifier` baselines (**No-Action** and **Flag-All**) provide trivial references alongside **KNN** (Cover and Hart, 1967), **Logistic Regression** (Hosmer, Lemeshow and Sturdivant, 2013; $L_2$-regularized linear classifier), and **Random Forest** (Breiman, 2001; scale-invariant bagging tree ensemble).
+Two `DummyClassifier` baselines (**No-Action** and **Flag-All**) anchor **KNN** (Cover and Hart, 1967), **Logistic Regression** (Hosmer, Lemeshow and Sturdivant, 2013; $L_2$-regularized), and **Random Forest** (Breiman, 2001; bagging tree ensemble).
 
 ---
 
 ## 4. Evaluation Criteria, Experimental Setup & Results (Task 2)
 
 ### 4.1 Evaluation Criteria & Cost Model
-Evaluation tracks **Recall**, **Precision**, **F1-Score**, **ROC-AUC** (Fawcett, 2006), **PR-AUC**, and **Brier score**. Grounded in the ~\$70 median bill, our **10:1 cost model** charges **\$500/FN** and **\$50/offer on every flagged customer**: $\text{Cost} = 500\,\text{FN} + 50\,(\text{TP} + \text{FP})$ (full-retention assumption; Section 6.1). Grid search tunes **F1** to avoid overfitting hyperparameters to one cost ratio before OOF thresholding.
+Evaluation tracks **Recall**, **Precision**, **F1-Score**, **ROC-AUC** (Fawcett, 2006), **PR-AUC**, and **Brier score**. Grounded in the ~\$70 median bill, our **10:1 cost model** charges **\$500/FN** and **\$50/offer per flagged customer**: $\text{Cost} = 500\,\text{FN} + 50\,(\text{TP} + \text{FP})$ (full-retention assumption; Section 6.1). Grid search tunes **F1** to avoid overfitting hyperparameters to one cost ratio before OOF thresholding.
 
 ### 4.2 Experimental Protocols & Expanded Hyperparameter Tuning
-We interpret "both experimental settings" as **Setting 1 (Baseline defaults)** vs. **Setting 2 (Expanded F1 tuning)** under 5-fold Stratified CV (`shuffle=True`, `random_state=42`), plus a **70/30 split check**:
+"Both experimental settings" denote **Setting 1 (Baseline)** vs. **Setting 2 (F1-tuned)** under 5-fold Stratified CV (`random_state=42`), plus a **70/30 check**:
 * **Expanded Grids (`scoring={'roc_auc','f1','recall'}`, `refit='f1'`)**: *KNN* (`n_neighbors` $\in \{5..51\}$, `weights`, `metric`); *LR* (`C` $\in \{10^{-4}..10\}$, `solver`, `class_weight`); *RF* (`n_estimators` $\in \{100,200\}$, `max_depth` $\in \{6,8,10,14,\text{None}\}$, `min_samples_split` $\in \{2,5,10\}$, `class_weight`).
-* **Interior Optima (`grid.best_score_`, 5-Fold F1)**: All strictly interior—**KNN** (`k=31`, manhattan, uniform; **0.6003**), **LR** (`C=0.001`, liblinear, unweighted; **0.6313**), and **RF** (`100` trees, `max_depth=10`, `min_samples_split=5`, `balanced`; **0.6392**).
+* **Grid Optima (`grid.best_score_`, 5-Fold F1)**: All numeric KNN/LR parameters and RF depth/split landed interior (RF `n_estimators=100` sat at the grid floor)—**KNN** (`k=31`, manhattan, uniform; **0.6003**), **LR** (`C=0.001`, liblinear, unweighted; **0.6313**), and **RF** (`100` trees, `max_depth=10`, `min_samples_split=5`, `balanced`; **0.6392**).
 
 ### 4.3 5-Fold CV, Hold-Out Benchmark & Isotonic Calibration
 
@@ -92,9 +92,9 @@ We interpret "both experimental settings" as **Setting 1 (Baseline defaults)** v
 
 ![Figure 6: ROC, Precision-Recall, and Calibration Diagnostics Across Models](figures/fig6_roc_pr_calibration.png)
 
-At **0.50** (Table 1), all models except Tuned RF (**\$70,350**) cost more than **Dummy (Flag All)** (**\$70,450**), while **Dummy (No Action)** exposes accuracy's pitfall (73.5% Acc, \$187,000). **Tuned RF and Tuned LR overlap within 1 SD on CV F1 and AUC**, and **2,000-resample paired bootstrap** on `X_test` confirms no significant F1 gap (RF−LR $\Delta = +0.006$, 95% CI [−0.020, +0.033], $p = 0.633$) and borderline AUC ($\Delta = +0.009$, 95% CI [−0.0004, +0.019], $p = 0.058$); a 70/30 split verified stability (RF F1 0.636; LR 0.625). On calibration (Figure 6, Right), Baseline LR leads (**Brier 0.138**), while 5-fold **isotonic calibration** corrects raw probability distortion in Tuned RF (**0.159 → 0.136**) and Tuned LR (**0.156 → 0.142**).
+At **0.50** (Table 1), Tuned RF (**\$70,350**) effectively ties **Dummy (Flag All)** (**\$70,450**; \$100 gap), while all other 0.50 models cost more; **Dummy (No Action)** exposes accuracy's pitfall (73.5% Acc, \$187,000). **Tuned RF and Tuned LR overlap within 1 SD on CV**, and **2,000-resample paired bootstrap** on `X_test` confirms no significant F1 gap (RF−LR $\Delta = +0.006$, 95% CI [−0.020, +0.033], $p = 0.633$) and borderline AUC ($\Delta = +0.009$, [−0.0004, +0.019], $p = 0.058$); a 70/30 split verified rank stability (RF F1 0.636; LR 0.625). Five-fold **isotonic calibration** reduces test-split probability distortion in Tuned RF (**0.159 → 0.136**) and Tuned LR (**0.156 → 0.142**; Figure 6, Right).
 
-### 4.4 Leakage-Free OOF Thresholding, Paired Bootstrap & Capped-Outreach Lift
+### 4.4 OOF Thresholding, Break-Even Sensitivity & Capped-Outreach Lift
 
 **Table 2: Out-of-Fold Threshold Sweep (`X_train`) & Frozen Hold-Out Evaluation (`X_test`)**
 
@@ -103,59 +103,61 @@ At **0.50** (Table 1), all models except Tuned RF (**\$70,350**) cost more than 
 | **Tuned LR** | \$46.97 | \$42.40 | **\$39.63** | \$40.50 | \$58.35 | **0.25** | 38.3% | **96.5%** | 0.549 | **53,600** |
 | **Tuned RF** | \$39.75 | **\$38.98** | \$39.76 | \$39.88 | \$49.22 | **0.20** | 38.9% | 94.7% | **0.551** | 55,550 |
 
-Sweeping cutoffs **0.10–0.60** (step 0.05) strictly out-of-fold (`cross_val_predict` on `X_train`) finds interior minima (**`t* = 0.25`** LR; **`t* = 0.20`** RF, whose OOF curve is nearly flat across 0.15–0.30 within \$1/customer; Table 2). Evaluated **once** on `X_test`, **Tuned LR at `t* = 0.25`** reaches **96.5% recall** (361 TP, 13 FN, 581 FP; 66.9% flagged) and **\$53,600** cost—saving **23.9% vs. Flag-All (\$70,450)** and **71.3% vs. No-Action (\$187,000)**. **Tuned RF at `t* = 0.20`** costs \$55,550 (saving **21.1%** vs. Flag-All); paired bootstrap confirms the \$1,950 gap is sampling noise (LR−RF 95% CI [−\$5,350, +\$1,300], $p = 0.260$). Under outreach caps, **Top-10%** ($n=141$) yields **73.0%–73.8% precision (2.75×–2.78× lift)**; **Top-20%** ($n=282$) yields **64.9%–67.7% (2.44×–2.55×)**.
+![Figure 7: Out-of-Fold Cost-Threshold Curve and Partial-Retention Break-Even Analysis](figures/fig7_oof_cost_curve.png)
+
+Sweeping **0.10–0.60** out-of-fold (`oof_threshold_curve.csv`; Figure 7, Left) selects interior minima (**`t* = 0.25`** LR; **`t* = 0.20`** RF, flat within \$1/customer across 0.15–0.30). Validating theory, isotonic-calibrated LR and RF both minimize OOF cost at Bayes cutoff **`t* = 50/500 = 0.10`** (\$53,800; \$55,450 test). Evaluated **once** on `X_test`, **Tuned LR@0.25** reaches **96.5% recall** (361 TP, 13 FN, 581 FP; 66.9% flagged) and **\$53,600** cost—saving **23.9% vs. Flag-All (\$70,450)** and **71.3% vs. No-Action (\$187,000)**. **Tuned RF@0.20** costs \$55,550 (saving **21.1%** vs. Flag-All); paired bootstrap shows the \$1,950 gap is noise (95% CI [−\$5,350, +\$1,300], $p = 0.260$). Under partial offer acceptance $r$ (Figure 7, Right), Tuned LR@0.25 **breaks even vs. No-Action at $r = 26.1\%$** (cost \$179,950 at $r=0.30$; \$143,850 at $r=0.50$; \$53,600 at $r=1.00$), requiring uplift testing. Under outreach caps, **Top-10%** ($n=141$) yields **73.0%–73.8% precision (2.75×–2.78× lift)**; **Top-20%** ($n=282$) yields **64.9%–67.7% (2.44×–2.55×)**.
 
 ---
 
 ## 5. AI Ethics, Explainability & Post-Deployment Strategies (Task 3)
 
 ### 5.1 Model Explainability (RF & LR)
-RF Gini vs. **15-repeat test permutation importance** (Figure 7) reflects Gini's continuous-feature bias (Strobl et al., 2007): `Contract_Two year` rises to #1 (`0.0345 ± 0.0046`), `MonthlyCharges` drops (`0.0032 ± 0.0037`), and redundant `DeviceProtection_No internet service` exits the top 10—though `tenure` (#2) and `TotalCharges` (#4) stay high, and permutation splits credit across correlated features ($r = 0.83$). For **Tuned LR**, standardized odds ratios (Figure 7, Right; per 1-SD increase, heavily shrunk toward 1.0 by $L_2$ `C=0.001`) show `tenure` (0.80), `TotalCharges` (0.86), `Contract_Two year` (0.87), and `OnlineSecurity_Yes` (0.89) lower odds, while `Fiber optic` (1.19) and `Electronic check` (1.14) raise risk.
+RF Gini vs. **15-repeat test permutation importance** (Figure 8) reflects Gini's continuous-feature bias (Strobl et al., 2007): `Contract_Two year` rises to #1 (`0.0345 ± 0.0046`), `MonthlyCharges` drops (`0.0032 ± 0.0037`), and redundant `DeviceProtection_No internet service` exits the top 10—though `tenure` (#2) and `TotalCharges` (#4) stay high, and permutation splits credit across correlated features ($r = 0.83$). For **Tuned LR**, standardized odds ratios (Figure 8, Right; per 1-SD increase, heavily shrunk toward 1.0 by $L_2$ `C=0.001`) show `tenure` (0.80), `TotalCharges` (0.86), `Contract_Two year` (0.87), and `OnlineSecurity_Yes` (0.89) lower odds, while `Fiber optic` (1.19) and `Electronic check` (1.14) raise risk.
 
-![Figure 7: Model Explainability — RF Gini, RF Permutation, and Tuned LR Coefficients](figures/fig7_explainability_rf_lr.png)
+![Figure 8: Model Explainability — RF Gini, RF Permutation, and Tuned LR Coefficients](figures/fig8_explainability_rf_lr.png)
 
-### 5.2 Fairness Audit, Ablation & Mitigation Trade-Offs
+### 5.2 Fairness Audit, Ablation & Equal-FPR Mitigation Trade-Offs
 
-![Figure 8: Senior Citizen Fairness Disparities Before vs. After Mitigation (95% CI)](figures/fig8_ethics_fairness_mitigation.png)
+![Figure 9: Senior Fairness Disparities Before vs. After Equal-FPR Mitigation (95% CI)](figures/fig9_ethics_fairness_mitigation.png)
 
-**Table 3: Senior Fairness Audit (95% Bootstrap CI, $N_{\text{sen}}=222$), Ablation & OOF Mitigation**
+**Table 3: Senior Fairness Audit (95% Bootstrap CI, $N_{\text{sen}}=222$), Ablation & Equal-FPR Mitigation**
 
 | Configuration | F1 | Cost ($) | Pred Gap | TPR Gap | FPR Gap (95% CI) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Tuned LR @ $t^*=0.25$ (Before)** | 0.549 | 53,600 | +25.4 pp | +3.3 pp | +26.9 [+19.4, +33.9] |
 | **Tuned LR @ $t^*=0.25$ (Ablated)** | 0.548 | 53,700 | +23.7 pp | +3.3 pp | +24.0 [+16.1, +31.5] |
-| **Tuned LR (Mitigated, $t_{\text{sen}}=0.40$)** | **0.554** | 54,550 | +11.5 pp | **−1.8 pp** | **+6.0 [−3.0, +15.1]** |
+| **Tuned LR (Equal-FPR, $t_{\text{sen}}=0.40$)** | **0.554** | 54,550 | +11.5 pp | **−1.8 pp** | **+6.0 [−3.0, +15.1]** |
 | **Tuned RF @ $0.50$ (Before)** | 0.625 | 70,350 | +30.4 pp | +14.6 pp | +23.8 [+14.0, +33.1] |
 | **Tuned RF @ $0.50$ (Ablated)** | 0.626 | 69,950 | +30.2 pp | +14.2 pp | +23.7 [+14.0, +33.1] |
-| **Tuned RF (Mitigated, $t_{\text{sen}}=0.68$)** | 0.606 | 79,850 | +7.9 pp | −9.9 pp | **+2.8 [−5.4, +10.9]** |
+| **Tuned RF (Equal-FPR, $t_{\text{sen}}=0.68$)** | 0.606 | 79,850 | +7.9 pp | −9.9 pp | **+2.8 [−5.4, +10.9]** |
 
-Because seniors churn at **44.1% vs. 23.3%**, **Equalized Odds** (Hardt, Price and Srebro, 2016) fits better than demographic parity. Yet **direction of harm** creates a trade-off: retention discounts are supportive, so senior over-flagging wastes budget rather than punishing seniors—while raising the senior threshold (`t_sen = 0.40`) **grants seniors fewer offers** and uses a protected attribute at decision time, which may face legal restrictions. Auditing **Tuned LR (`t*=0.25`)** with 1,000-resample bootstrap 95% CIs (Table 3; Figure 8) shows minor gender gaps (Pred −3.6, TPR −0.8, FPR −3.0 pp) but a **+26.9 pp senior FPR gap** ([+19.4, +33.9]; $N_{\text{sen}}=222$). **Ablation** barely reduced it (+24.0 pp LR; +23.7 pp RF) via proxies. **OOF per-group thresholding** (`t_sen = 0.40`) **reduced the senior FPR gap point estimate to +6.0 pp [−3.0, +15.1]** and TPR gap to **−1.8 pp [−7.8, +3.2]** (CIs span 0: not shown to differ at $N=222$, not proven parity; predicted-churn gap stays +11.5 pp), lifting F1 (`0.549 → 0.554`) at +\$950 (\$54,550).
+Because seniors churn at **44.1% vs. 23.3%**, **Equalized Odds** (Hardt, Price and Srebro, 2016) fits better than demographic parity. Yet **direction of harm** creates a trade-off: discounts are supportive, so senior over-flagging wastes budget rather than punishing seniors, while raising `t_sen = 0.40` **grants seniors fewer offers** and uses a protected attribute at decision time (potentially restricted legally). Auditing **Tuned LR@0.25** (1,000-resample bootstrap; Table 3; Figure 9) shows minor gender gaps (Pred −3.6, TPR −0.8, FPR −3.0 pp) but a **+26.9 pp senior FPR gap** ([+19.4, +33.9]; $N_{\text{sen}}=222$). **Ablation** barely reduced it (+24.0 pp LR; +23.7 pp RF) via proxies. **OOF equal-FPR per-group thresholding** (`t_sen = 0.40`, matching FPR only—not full Equalized Odds) **reduced the senior FPR gap point estimate to +6.0 pp [−3.0, +15.1]**; LR's small TPR gap (**−1.8 pp [−7.8, +3.2]**) occurred incidentally (RF widened to −9.9 pp). CIs spanning 0 mean not shown to differ at $N=222$, not proven parity (predicted-churn gap stays +11.5 pp), lifting LR F1 (`0.549 → 0.554`) at +\$950 (\$54,550).
 
 ### 5.3 Privacy, Transparency & Human Oversight
-Per **GDPR** (Regulation (EU) 2016/679), `customerID` was stripped; production requires pseudonymization, opt-outs, and **Model Cards** (Mitchell et al., 2019) documenting subgroup metrics. Protected attributes should be excluded from adverse pricing and retained solely for fairness auditing under strict access control, with **human-in-the-loop review** on the **top 5% risk scores** ($n=70$; $P \ge 0.693$ on Tuned LR, 75.7% precision—since `C=0.001` shrinkage keeps max LR score at `0.770`).
+Per **GDPR** (Regulation (EU) 2016/679), `customerID` was stripped; production requires pseudonymization, opt-outs, and **Model Cards** (Mitchell et al., 2019). Per our ablation's minimal impact (`F1 0.549 → 0.548`, +\$100), production should drop `gender` (and review `SeniorCitizen`) as inputs, keeping protected attributes isolated solely for auditing, with **human-in-the-loop review** on the **top 5% risk scores** ($n=70$; $P \ge 0.693$ on LR, 75.7% precision—since `C=0.001` keeps max LR score at `0.770`).
 
 ### 5.4 Post-Deployment MLOps & Git Governance
-1. **Delayed Labels & Drift**: With 30+ day label lag, weekly proxy monitoring (score/input drift, redemption) uses KS tests (Massey, 1951; $p < 0.01$) and PSI (Siddiqi, 2006; **PSI > 0.20**).
-2. **Retraining & Uplift**: Monthly MLflow tracking (Zaharia et al., 2018) triggers retraining if AUC < 0.82 or fairness bounds fail; randomized **A/B and uplift tests** verify causal retention before rollout.
-3. **Git Governance**: Developed iteratively across 15 sequential commits with pinned/flexible requirements, executed notebook outputs, tag **`v1.0-submission`**, and verbatim `git log` in Appendix A.
+1. **Delayed Labels & Drift**: With 30+ day label lag, weekly proxy monitoring uses KS tests (Massey, 1951; $p < 0.01$) and PSI (Siddiqi, 2006; **PSI > 0.20**).
+2. **Retraining & Uplift**: Monthly MLflow tracking (Zaharia et al., 2018) retrains if AUC < 0.82 or fairness bounds fail; randomized **A/B and uplift tests** verify acceptance exceeds the 26.1% break-even before rollout.
+3. **Git Governance**: Developed iteratively across 18+ modular commits with pinned/flexible requirements, executed notebook outputs, tag **`v1.1-submission`**, and verbatim `git log` in Appendix A.
 
 ---
 
 ## 6. Limitations & Further Enhancements
 
 ### 6.1 Limitations
-* **IBM Sample Dataset**: Single snapshot lacking longitudinal usage, outage, and call logs, limiting generalizability.
-* **Cost-Model Assumption**: $500\,\text{FN} + 50\,(\text{TP}+\text{FP})$ assumes 100% offer success and uniform \$500 CLV; partial success $r < 1$ reduces net TP saving to $500r - 50$.
-* **CV & Threshold Selection Bias**: Tuned CV scores and OOF threshold selection share CV folds (mild optimism, motivating nested CV); outer variance rests on one split.
-* **Raw Probability Distortion**: Regularization and class weighting skew raw probabilities (Brier 0.156–0.159), remediable via isotonic calibration (Section 4.3).
+* **No Timestamps & Sample Scope**: Single IBM snapshot lacking timestamps (precluding temporal validation), usage, and call logs.
+* **Offer-Success Break-Even**: Full-retention cost ignores partial acceptance $r$; below $r = 26.1\%$ (Figure 7, Right), Tuned LR@0.25 loses money vs. No-Action.
+* **CV & Threshold Selection Bias**: Tuned CV scores and OOF threshold selection share CV folds (mild optimism; single outer split).
+* **Fairness Scope & Calibration**: Audited binary senior/gender groups without intersectional analysis; raw scores require isotonic calibration (Section 4.3).
 
 ### 6.2 Further Enhancements
-Future work should test gradient boosting (XGBoost/LightGBM), merge collinear `No internet service` dummies, adopt nested CV, deploy isotonic-calibrated thresholds, and add uplift/CLV modeling.
+Future work should test gradient boosting (XGBoost/LightGBM), merge collinear `No internet service` dummies, adopt nested/temporal CV, deploy isotonic-calibrated thresholds, add intersectional audits, and pair uplift with per-customer CLV.
 
 ---
 
 ## 7. Conclusion
-This study delivered a Git-governed, leakage-free churn pipeline. Tuned RF and Tuned LR showed no statistically significant F1 or cost difference on paired bootstrap, while OOF thresholding (`t* = 0.25`) cut Tuned LR's 10:1 expected cost by **23.9% vs. Flag-All (\$70,450)** and **71.3% vs. No-Action (\$187,000)**. Paired with RF/LR explainability, isotonic calibration, fairness trade-off auditing, and MLOps drift/uplift safeguards, this workflow provides a reproducible foundation for accountable retention interventions.
+This study delivered a Git-governed, leakage-free churn pipeline. Tuned RF and Tuned LR showed no statistically significant F1 or cost difference on paired bootstrap, while OOF thresholding (`t* = 0.25`) cut Tuned LR's 10:1 cost by **23.9% vs. Flag-All (\$70,450)** and **71.3% vs. No-Action (\$187,000)** (break-even acceptance $r = 26.1\%$). Paired with explainability, isotonic calibration (confirming the `0.10` Bayes cutoff), equal-FPR trade-off auditing, and MLOps uplift safeguards, this workflow provides a reproducible foundation for accountable retention interventions.
 
 ---
 
@@ -180,30 +182,35 @@ This study delivered a Git-governed, leakage-free churn pipeline. Tuned RF and T
 
 ## 9. Appendices
 
-### 9.1 Appendix A: Verbatim Git Commit History (`git log`)
-Exact commit history from the public repository (`https://github.com/hasangikadinushi/telco-customer-churn-ml-`, release tag `v1.0-submission`):
+### 9.1 Appendix A: Verbatim Git Commit History
+Exact output of `git log --pretty=format:"%h %ad %s" --date=short` through the final implementation commit on branch `main` (`https://github.com/hasangikadinushi/telco-customer-churn-ml-`):
 
 ```text
-8df837f  2026-12-14  docs(notebook,readme): re-execute all 11 notebook cells with v5 diagnostics and document flexible requirements
-633aab4  2026-12-14  feat(eval,calibration): add Flag-All baseline, Mann-Whitney U, paired bootstrap, top-K lift, isotonic calibration, and flexible requirements
-b8b8ffd  2026-12-14  docs(report): finalize v4 coursework report with OOF cost thresholding, calibration, fairness mitigation, and 996-line appendix
-8d271ec  2026-12-14  docs(notebook,readme): execute and save all 11 notebook cell outputs and sync README with v4 metrics
-a0d8de0  2026-12-14  feat(modeling,fairness): expand CV grids, fix cost formula, add OOF thresholding, calibration, LR odds, Cramer's V, bootstrap CIs & OOF mitigation
-c740dab  2026-12-14  docs(report): upgrade report with Pipeline CV mean±std, F1-aligned tuning, Dummy baseline, threshold/cost tables, PR curve, permutation importance, Equalized Odds TPR/FPR, and Git history
-f9107aa  2026-12-14  docs(notebook,readme): sync Jupyter notebook and README with Pipeline CV, threshold/cost tables, and permutation importance
-1bab946  2026-12-14  refactor(pipeline,eval,xai): eliminate CV scaling leakage via Pipeline, align F1 tuning, add Dummy baseline, PR curve, threshold/cost analysis, and permutation importance
-6d7521f  2026-12-06  docs(report): revise report addressing all review points, full 523-line appendix, citations, and AI declaration
-810a64e  2026-12-06  docs(notebook,readme): sync Jupyter notebook and README with 8-figure pipeline and audit metrics
-ef2357a  2026-12-06  feat(eda,ethics): add data quality audit, correlation heatmap, subgroup TPR/FPR metrics, and figure fixes
-4599291  2026-11-18  fix: remove string dtype in select_dtypes and add Colab dataset auto-download
-dbbf23f  2026-11-17  feat: include all Figures 1 through 7 in Jupyter notebook
-3b5a9e2  2026-11-17  docs: add complete 2000-word coursework report draft and code appendix
-bda21e2  2026-11-17  feat: complete end-to-end telco customer churn ML coursework implementation
+07f5924 2026-12-14 docs(notebook,readme): re-execute 11-cell notebook with 9 figures and update README for v1.1-submission
+9c495cd 2026-12-14 feat(eval,viz): add 2-panel OOF cost/break-even figure, LR+RF isotonic curves, Bayes 0.10 check, and equal-FPR labels
+f8a5b6f 2026-12-14 docs(report): finalize v5 report with Flag-All baseline, paired bootstrap, lift, calibration, fairness caveats, and verbatim Git log appendix
+8df837f 2026-12-14 docs(notebook,readme): re-execute all 11 notebook cells with v5 diagnostics and document flexible requirements
+633aab4 2026-12-14 feat(eval,calibration): add Flag-All baseline, Mann-Whitney U, paired bootstrap, top-K lift, isotonic calibration, and flexible requirements
+b8b8ffd 2026-12-14 docs(report): finalize v4 coursework report with OOF cost thresholding, calibration, fairness mitigation, and 996-line appendix
+8d271ec 2026-12-14 docs(notebook,readme): execute and save all 11 notebook cell outputs and sync README with v4 metrics
+a0d8de0 2026-12-14 feat(modeling,fairness): expand CV grids, fix cost formula, add OOF thresholding, calibration, LR odds, Cramer's V, bootstrap CIs & OOF mitigation
+c740dab 2026-12-14 docs(report): upgrade report with Pipeline CV mean±std, F1-aligned tuning, Dummy baseline, threshold/cost tables, PR curve, permutation importance, Equalized Odds TPR/FPR, and Git history
+f9107aa 2026-12-14 docs(notebook,readme): sync Jupyter notebook and README with Pipeline CV, threshold/cost tables, and permutation importance
+1bab946 2026-12-14 refactor(pipeline,eval,xai): eliminate CV scaling leakage via Pipeline, align F1 tuning, add Dummy baseline, PR curve, threshold/cost analysis, and permutation importance
+6d7521f 2026-12-06 docs(report): revise report addressing all review points, full 523-line appendix, citations, and AI declaration
+810a64e 2026-12-06 docs(notebook,readme): sync Jupyter notebook and README with 8-figure pipeline and audit metrics
+ef2357a 2026-12-06 feat(eda,ethics): add data quality audit, correlation heatmap, subgroup TPR/FPR metrics, and figure fixes
+4599291 2026-11-18 fix: remove string dtype in select_dtypes and add Colab dataset auto-download
+dbbf23f 2026-11-17 feat: include all Figures 1 through 7 in Jupyter notebook
+3b5a9e2 2026-11-17 docs: add complete 2000-word coursework report draft and code appendix
+bda21e2 2026-11-17 feat: complete end-to-end telco customer churn ML coursework implementation
 ```
+
+*(The final report synchronization commit and release tag `v1.1-submission` sit directly atop the commits above, since a Git commit hash cannot appear inside a file tracked by that commit.)*
 
 ### 9.2 Appendix B: Complete Source Code (Plain Text)
 
-Full verbatim source code of `telco_churn_classification.py` (1096 lines, max line length 90 chars, Python 3.14.3), identical to the public repository (`v1.0-submission`).
+Full verbatim source code of `telco_churn_classification.py` (1224 lines, max line length 90 chars, Python 3.14.3), identical to the public repository (`v1.1-submission`).
 
 ```python
 """
@@ -216,11 +223,11 @@ Models: Dummy (No-Action & Flag-All), KNN, Logistic Regression, Random Forest
 Tasks Covered:
   - Task 1: Data Quality Audit, Mann-Whitney U, Chi-Square/Cramer's V & EDA
   - Task 2: Leakage-Free Pipelines, 5-Fold Stratified CV, Expanded F1 Tuning,
-            Paired Bootstrap Tests, OOF Cost Thresholding, Top-K Lift,
-            70/30 Split Check & Isotonic Calibration
+            Paired Bootstrap Tests, OOF Cost Thresholding & Sensitivity,
+            Top-K Lift, 70/30 Split Check & Isotonic Calibration
   - Task 3: Gini vs. Permutation Importance, LR Standardized Odds Ratios,
             Bootstrap Fairness Audit (95% CI), Protected-Attribute Ablation,
-            and OOF Per-Group Equalized-Odds Post-Processing Mitigation
+            and OOF Equal-FPR Per-Group Post-Processing Mitigation
 ================================================================================
 """
 
@@ -854,19 +861,48 @@ for m_lbl, probs_m in [("Tuned LR", p_lr_np), ("Tuned RF", p_rf_np)]:
             f"Prec={prec_k:.1%}, Rec={rec_k:.1%}, Lift={prec_k / base_rate:.2f}x"
         )
 
-# 6.4 5-Fold Isotonic Calibration Check (Brier Score Before vs. After)
-cal_lr = CalibratedClassifierCV(trained_models["LR_Tuned"][0], method="isotonic", cv=5)
-cal_lr.fit(X_train, y_train)
-p_lr_cal = cal_lr.predict_proba(X_test)[:, 1]
-cal_rf = CalibratedClassifierCV(trained_models["RF_Tuned"][0], method="isotonic", cv=5)
-cal_rf.fit(X_train, y_train)
-p_rf_cal = cal_rf.predict_proba(X_test)[:, 1]
+# 6.4 5-Fold Isotonic Calibration Check & Bayes-Cutoff Sanity Check (50/500 = 0.10)
+cal_lr_est = CalibratedClassifierCV(
+    trained_models["LR_Tuned"][0], method="isotonic", cv=5
+)
+cal_rf_est = CalibratedClassifierCV(
+    trained_models["RF_Tuned"][0], method="isotonic", cv=5
+)
+cal_grid = np.round(np.arange(0.05, 0.51, 0.05), 2)
+for c_lbl, c_est in [("Calibrated LR", cal_lr_est), ("Calibrated RF", cal_rf_est)]:
+    c_oof = cross_val_predict(
+        c_est, X_train, y_train, cv=cv, method="predict_proba", n_jobs=-1
+    )[:, 1]
+    t_cal_best, c_cal_best = min(
+        ((t, compute_cost(y_train, (c_oof >= t).astype(int))[0]) for t in cal_grid),
+        key=lambda z: z[1],
+    )
+    c_est.fit(X_train, y_train)
+    p_te_c = c_est.predict_proba(X_test)[:, 1]
+    c_te_val, _ = compute_cost(y_test, (p_te_c >= t_cal_best).astype(int))
+    print(
+        f"  [{c_lbl}] OOF best t*={t_cal_best:.2f} "
+        f"(${c_cal_best / len(y_train):.2f}/cust) | Test Cost=${c_te_val:,}"
+    )
+
+p_lr_cal = cal_lr_est.predict_proba(X_test)[:, 1]
+p_rf_cal = cal_rf_est.predict_proba(X_test)[:, 1]
 b_lr_0, b_lr_1 = brier_score_loss(y_test, p_lr_np), brier_score_loss(y_test, p_lr_cal)
 b_rf_0, b_rf_1 = brier_score_loss(y_test, p_rf_np), brier_score_loss(y_test, p_rf_cal)
 print(
-    f"\n[ISOTONIC CALIBRATION] Tuned LR Brier: {b_lr_0:.4f} -> {b_lr_1:.4f} | "
-    f"Tuned RF Brier: {b_rf_0:.4f} -> {b_rf_1:.4f}"
+    f"[ISOTONIC BRIER] Tuned LR: {b_lr_0:.4f} -> {b_lr_1:.4f} | "
+    f"Tuned RF: {b_rf_0:.4f} -> {b_rf_1:.4f}"
 )
+
+# 6.5 Partial-Retention Offer-Success Sensitivity & Break-Even Rate (Tuned LR @ t*)
+lr_row = test_opt_df.loc[test_opt_df["Model"] == "Tuned LR"].iloc[0]
+tp_lr, fn_lr, fp_lr = int(lr_row["TP"]), int(lr_row["FN"]), int(lr_row["FP"])
+be_rate = (COST_OFFER * (tp_lr + fp_lr)) / (COST_FN * tp_lr)
+print(f"\n[OFFER-SUCCESS SENSITIVITY] Break-even vs. No-Action: r = {be_rate:.1%}")
+for r_val in (0.30, 0.50, 1.00):
+    c_r = COST_FN * fn_lr + COST_FN * (1.0 - r_val) * tp_lr + COST_OFFER * (tp_lr + fp_lr)
+    sav_r = (dummy_noact_cost - c_r) / dummy_noact_cost * 100.0
+    print(f"  r={r_val:.2f}: Tuned LR Cost=${c_r:,.0f} (vs. No-Action: {sav_r:+.1f}%)")
 
 # Figure 5: Confusion matrices comparison (at default 0.50 cutoff)
 fig, axes = plt.subplots(2, 3, figsize=(15, 8.8))
@@ -963,6 +999,19 @@ axes[1].set_xlabel("Recall (Sensitivity)")
 axes[1].set_ylabel("Precision")
 axes[1].legend(loc="lower left", fontsize=8.3)
 
+frac_lr_cal, mean_lr_cal = calibration_curve(
+    y_test, p_lr_cal, n_bins=8, strategy="uniform"
+)
+axes[2].plot(
+    mean_lr_cal,
+    frac_lr_cal,
+    marker="^",
+    ms=4.5,
+    label=f"LR (Isotonic, Brier={b_lr_1:.3f})",
+    color="#17becf",
+    ls="-.",
+    lw=1.9,
+)
 frac_rf_cal, mean_rf_cal = calibration_curve(
     y_test, p_rf_cal, n_bins=8, strategy="uniform"
 )
@@ -971,7 +1020,7 @@ axes[2].plot(
     frac_rf_cal,
     marker="s",
     ms=4.5,
-    label=f"RF (Isotonic, Brier={brier_score_loss(y_test, p_rf_cal):.3f})",
+    label=f"RF (Isotonic, Brier={b_rf_1:.3f})",
     color="#9467bd",
     ls="-.",
     lw=1.9,
@@ -980,7 +1029,7 @@ axes[2].plot([0, 1], [0, 1], "k:", lw=1.4, label="Perfect Calibration")
 axes[2].set_title("Calibration Curves (Reliability)", weight="bold")
 axes[2].set_xlabel("Mean Predicted Probability")
 axes[2].set_ylabel("Observed Churn Fraction")
-axes[2].legend(loc="upper left", fontsize=8.3)
+axes[2].legend(loc="upper left", fontsize=7.8)
 
 plt.suptitle(
     "Figure 6: ROC, Precision-Recall, and Calibration Diagnostics Across Models",
@@ -990,6 +1039,92 @@ plt.suptitle(
 plt.savefig("figures/fig6_roc_pr_calibration.png", dpi=300)
 plt.close()
 
+# Figure 7: OOF Cost-vs-Threshold Curve & Partial-Retention Break-Even Sensitivity
+oof_df = pd.DataFrame(oof_rows)
+fig, axes = plt.subplots(1, 2, figsize=(14.2, 4.9))
+
+for m_lbl, col, mk in [("Tuned LR", "#1f77b4", "o"), ("Tuned RF", "#d62728", "s")]:
+    sub = oof_df[oof_df["Model"] == m_lbl]
+    axes[0].plot(
+        sub["Threshold"],
+        sub["OOF_Cost_Per_Cust"],
+        marker=mk,
+        lw=2.1,
+        color=col,
+        label=m_lbl,
+    )
+    b_row = sub.loc[sub["OOF_Cost_Per_Cust"].idxmin()]
+    axes[0].scatter(
+        [b_row["Threshold"]],
+        [b_row["OOF_Cost_Per_Cust"]],
+        s=95,
+        color=col,
+        zorder=5,
+        edgecolor="black",
+    )
+    ann_txt = (
+        f"{m_lbl.split()[1]} t*={b_row['Threshold']:.2f}\n"
+        f"(${b_row['OOF_Cost_Per_Cust']:.2f})"
+    )
+    axes[0].annotate(
+        ann_txt,
+        (b_row["Threshold"], b_row["OOF_Cost_Per_Cust"]),
+        xytext=(36, -24) if "LR" in m_lbl else (-32, -28),
+        textcoords="offset points",
+        ha="center",
+        fontsize=8.5,
+        weight="bold",
+        color=col,
+    )
+
+axes[0].axvspan(0.15, 0.30, color="#d62728", alpha=0.07, label="RF flat band (~$1)")
+axes[0].axhline(
+    COST_OFFER, color="#555555", ls="--", lw=1.4, label=f"Flag-All (${COST_OFFER}/cust)"
+)
+axes[0].set_title("Out-of-Fold Cost vs. Threshold (X_train)", weight="bold")
+axes[0].set_xlabel("Decision Threshold")
+axes[0].set_ylabel("Expected Cost per Customer ($)")
+axes[0].set_ylim(34, 72)
+axes[0].legend(loc="upper left", fontsize=8.5)
+
+r_grid = np.linspace(0.0, 1.0, 101)
+c_lr_r = (COST_FN * fn_lr + COST_FN * (1 - r_grid) * tp_lr + COST_OFFER * (tp_lr + fp_lr))
+c_all_r = COST_FN * (1 - r_grid) * int(y_test.sum()) + dummy_all_cost
+axes[1].plot(
+    r_grid * 100, c_lr_r / 1000, lw=2.2, color="#1f77b4", label="Tuned LR (t*=0.25)"
+)
+axes[1].plot(
+    r_grid * 100, c_all_r / 1000, lw=1.8, color="#777777", ls="--", label="Flag-All"
+)
+axes[1].axhline(
+    dummy_noact_cost / 1000, color="#C44E52", ls=":", lw=1.8, label="No-Action ($187k)"
+)
+axes[1].axvline(be_rate * 100, color="#2ca02c", ls="-.", lw=1.4)
+axes[1].scatter(
+    [be_rate * 100], [dummy_noact_cost / 1000], s=80, color="#2ca02c", zorder=5
+)
+axes[1].annotate(
+    f"Break-even\nr = {be_rate * 100:.1f}%",
+    (be_rate * 100, dummy_noact_cost / 1000),
+    xytext=(-78, -34),
+    textcoords="offset points",
+    fontsize=8.8,
+    weight="bold",
+    color="#1f7a1f",
+)
+axes[1].set_title("Partial-Retention Sensitivity on X_test", weight="bold")
+axes[1].set_xlabel("Offer Acceptance / Retention Rate r (%)")
+axes[1].set_ylabel("Total Test Cost ($ Thousands)")
+axes[1].legend(loc="lower left", fontsize=8.5)
+
+plt.suptitle(
+    "Figure 7: OOF Cost-Threshold Curve and Partial-Retention Break-Even Analysis",
+    fontsize=13,
+    weight="bold",
+)
+plt.savefig("figures/fig7_oof_cost_curve.png", dpi=300)
+plt.close()
+
 # ------------------------------------------------------------------------------
 # 7. TASK 3: EXPLAINABILITY (RF & LR), FAIRNESS AUDIT, ABLATION & MITIGATION
 # ------------------------------------------------------------------------------
@@ -997,7 +1132,7 @@ print("\n" + "=" * 80)
 print("TASK 3: EXPLAINABILITY, BOOTSTRAP FAIRNESS, ABLATION & MITIGATION")
 print("=" * 80)
 
-# 7.1 Figure 7: 3-Panel Explainability (RF Gini | RF Permutation | LR Coefs)
+# 7.1 Figure 8: 3-Panel Explainability (RF Gini | RF Permutation | LR Coefs)
 rf_best = trained_models["RF_Tuned"][0]
 lr_best = trained_models["LR_Tuned"][0]
 
@@ -1065,11 +1200,11 @@ axes[2].set_title("Tuned LR Standardized Coefficients", weight="bold")
 axes[2].set_xlabel("Log-Odds Coef (+ Increases Churn)")
 
 plt.suptitle(
-    "Figure 7: Model Explainability — RF Gini, RF Permutation, and Tuned LR Coefficients",
+    "Figure 8: Model Explainability — RF Gini, RF Permutation, and Tuned LR Coefficients",
     fontsize=13.5,
     weight="bold",
 )
-plt.savefig("figures/fig7_explainability_rf_lr.png", dpi=300)
+plt.savefig("figures/fig8_explainability_rf_lr.png", dpi=300)
 plt.close()
 
 # 7.2 Bootstrap Fairness Audit (95% CI), Protected-Attribute Ablation & Mitigation
@@ -1209,7 +1344,7 @@ print(
     f"| TPRGap={fb_lr_gen['tpr'][0]*100:+.2f}pp | FPRGap={fb_lr_gen['fpr'][0]*100:+.2f}pp"
 )
 
-# Figure 8: Senior Fairness Before vs. After Mitigation (Recommended LR & RF)
+# Figure 9: Senior Fairness Before vs. After Equal-FPR Mitigation (LR & RF)
 fb_lr_b = fairness_bootstrap(y_test, yp_lr_bef, sen_te)
 fb_lr_a = fairness_bootstrap(y_test, yp_lr_aft, sen_te)
 fb_rf_b = fairness_bootstrap(y_test, yp_rf_bef, sen_te)
@@ -1262,7 +1397,7 @@ for ax, fb_b, fb_a, title in [
         capsize=4,
         color="#4C72B0",
         alpha=0.88,
-        label="After OOF Per-Group Thresholding",
+        label="After Equal-FPR Per-Group Thresholding",
     )
     ax.axhline(0, color="black", lw=1.0)
     ax.set_xticks(x_idx)
@@ -1292,14 +1427,14 @@ for ax, fb_b, fb_a, title in [
         )
 
 plt.suptitle(
-    "Figure 8: Senior Citizen Fairness Disparities Before vs. After Mitigation (95% CI)",
-    fontsize=13.5,
+    "Figure 9: Senior Fairness Before vs. After Equal-FPR Mitigation (95% CI)",
+    fontsize=13,
     weight="bold",
 )
-plt.savefig("figures/fig8_ethics_fairness_mitigation.png", dpi=300)
+plt.savefig("figures/fig9_ethics_fairness_mitigation.png", dpi=300)
 plt.close()
 
 print("\n" + "=" * 80)
-print("PIPELINE COMPLETED SUCCESSFULLY! ALL 8 FIGURES & CSVS EXPORTED.")
+print("PIPELINE COMPLETED SUCCESSFULLY! ALL 9 FIGURES & CSVS EXPORTED.")
 print("=" * 80)
 ```
