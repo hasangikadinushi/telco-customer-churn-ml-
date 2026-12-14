@@ -4,11 +4,15 @@ MACHINE LEARNING COURSEWORK: BINARY CLASSIFICATION FOR TELCO CUSTOMER CHURN
 ================================================================================
 Student: Dinushi Hasangika
 Dataset: Telco Customer Churn (IBM / Kaggle)
-Models: K-Nearest Neighbors (KNN), Logistic Regression, Random Forest
+Models: Dummy (Majority), K-Nearest Neighbors (KNN), Logistic Regression (LR),
+        and Random Forest (RF)
 Tasks Covered:
-  - Task 1: Exploratory Data Analysis (EDA), Data Quality Audit & Visualizations
-  - Task 2: Preprocessing, Baseline & Tuned Models (5-Fold CV) & Evaluation
-  - Task 3: Explainability (Feature Importance) & AI Ethics Fairness Audit
+  - Task 1: Data Quality Audit, EDA, Correlation Heatmap & Visualizations
+  - Task 2: Leakage-Free Pipeline Preprocessing, 5-Fold Stratified CV,
+            Multi-Metric Hyperparameter Tuning (refit='f1'), Threshold & Cost
+            Sensitivity Analysis, ROC & Precision-Recall Curves
+  - Task 3: Gini vs. Test-Set Permutation Importance & Equalized Odds Fairness
+            Audit (Demographic Parity, TPR & FPR)
 ================================================================================
 """
 
@@ -18,29 +22,42 @@ import numpy as np
 import matplotlib.pyplot as plt
 import seaborn as sns
 
-# Scikit-learn modules for preprocessing, modeling, tuning, and evaluation
-from sklearn.model_selection import train_test_split, GridSearchCV, StratifiedKFold
+# Scikit-learn modules for leakage-free pipelines, tuning, evaluation & XAI
+from sklearn.model_selection import (
+    train_test_split,
+    GridSearchCV,
+    StratifiedKFold,
+    cross_validate
+)
 from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import Pipeline
+from sklearn.dummy import DummyClassifier
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.inspection import permutation_importance
 from sklearn.metrics import (
     accuracy_score,
     precision_score,
     recall_score,
     f1_score,
     roc_auc_score,
+    average_precision_score,
     confusion_matrix,
-    classification_report,
-    roc_curve
+    roc_curve,
+    precision_recall_curve
 )
 
 # ------------------------------------------------------------------------------
-# 1. SETUP OUTPUT DIRECTORIES & VISUALIZATION STYLE
+# 1. SETUP OUTPUT DIRECTORIES, CONSTANTS & VISUALIZATION STYLE
 # ------------------------------------------------------------------------------
 os.makedirs("figures", exist_ok=True)
 sns.set_theme(style="whitegrid", palette="muted")
 plt.rcParams.update({'font.size': 11, 'figure.autolayout': True})
+
+# Business cost model (grounded in ~$70 median monthly charge; 10:1 cost ratio)
+COST_FN = 500  # Missed churner (~7 months lost customer value / acquisition cost)
+COST_FP = 50   # Unnecessary retention offer / outreach cost on a loyal account
 
 print("=" * 80)
 print("STARTING TELCO CUSTOMER CHURN MACHINE LEARNING PIPELINE")
@@ -76,11 +93,11 @@ print(f"        -> Retained as valid distinct subscribers sharing identical plan
 print(f"[AUDIT] Explicit NaN values across all columns: {explicit_nulls}")
 print(f"[AUDIT] Hidden blank strings in 'TotalCharges': {whitespace_count}")
 
-# Convert TotalCharges to numeric float and impute 11 blank entries (all have tenure = 0) with 0.0
+# Convert TotalCharges to numeric float and impute 11 blank entries (tenure = 0)
 df['TotalCharges'] = pd.to_numeric(df['TotalCharges'], errors='coerce').fillna(0.0)
 print(f"        -> Coerced 'TotalCharges' to float64 and imputed {whitespace_count} entries with 0.0.")
 
-# 3.2 Numerical vs. Categorical Feature Breakdown & Outlier Inspection (1.5*IQR)
+# 3.2 Numerical vs. Categorical Feature Breakdown & IQR Outlier Inspection
 continuous_cols = ['tenure', 'MonthlyCharges', 'TotalCharges']
 numeric_cols = ['SeniorCitizen'] + continuous_cols
 categorical_cols_raw = (
@@ -124,7 +141,7 @@ plt.savefig("figures/fig1_churn_distribution.png", dpi=300)
 plt.close()
 print("      [Saved] figures/fig1_churn_distribution.png")
 
-# Figure 2: Contract Structure & Customer Tenure Density (cut=0 prevents tail below 0)
+# Figure 2: Contract Structure & Bounded Tenure KDE (cut=0 prevents negative tail)
 fig, axes = plt.subplots(1, 2, figsize=(14, 5))
 
 sns.countplot(x='Contract', hue='Churn', data=df, ax=axes[0], palette=['#4C72B0', '#C44E52'])
@@ -186,186 +203,236 @@ print("      [Saved] figures/fig4_correlation_heatmap.png")
 # 4. TASK 2: DATA PREPROCESSING PIPELINE
 # ------------------------------------------------------------------------------
 print("\n" + "=" * 80)
-print("TASK 2: DATA PREPROCESSING PIPELINE")
+print("TASK 2: DATA PREPROCESSING & LEAKAGE-FREE SPLIT")
 print("=" * 80)
 
-# 4.1 Drop non-predictive identifier
+# 4.1 Drop non-predictive identifier and map binary target
 df_clean = df.drop(columns=['customerID']).copy()
-print("  [Step 1] Dropped identifier column 'customerID'.")
-
-# 4.2 Encode Target Variable
 df_clean['Churn'] = df_clean['Churn'].map({'No': 0, 'Yes': 1})
-print("  [Step 2] Mapped target 'Churn' to binary: No -> 0, Yes -> 1.")
 
-# 4.3 One-Hot Encoding for categorical features (drop_first=True avoids dummy trap)
+# 4.2 One-Hot Encoding for categorical predictors (drop_first=True avoids dummy trap)
 categorical_cols = df_clean.select_dtypes(exclude=[np.number]).columns.tolist()
-print(f"  [Step 3] One-Hot Encoding {len(categorical_cols)} categorical features...")
 df_encoded = pd.get_dummies(df_clean, columns=categorical_cols, drop_first=True, dtype=int)
-print(f"           Dataset shape after One-Hot Encoding: {df_encoded.shape}")
+print(f"  [Step 1] Dropped 'customerID', mapped 'Churn', and one-hot encoded {len(categorical_cols)} features.")
+print(f"           Encoded dataset shape: {df_encoded.shape}")
 
-# 4.4 Separate Features (X) and Target (y)
+# 4.3 Separate features (X) and target (y)
 X = df_encoded.drop(columns=['Churn'])
 y = df_encoded['Churn']
 
-# 4.5 Stratified Train-Test Split (80% Train, 20% Test)
+# 4.4 Stratified Train-Test Split (80% Train, 20% Hold-Out Test)
 X_train, X_test, y_train, y_test = train_test_split(
     X, y, test_size=0.20, random_state=42, stratify=y
 )
-print(f"  [Step 4] Stratified Train-Test Split (80% Train, 20% Test):")
-print(f"           X_train: {X_train.shape}, X_test: {X_test.shape}")
+print(f"  [Step 2] Stratified Train-Test Split (80/20): X_train={X_train.shape}, X_test={X_test.shape}")
 print(f"           Train Churn Rate: {y_train.mean():.4f}, Test Churn Rate: {y_test.mean():.4f}")
-
-# 4.6 Feature Standardization (fit strictly on training data to prevent leakage)
-scaler = StandardScaler()
-X_train_scaled = scaler.fit_transform(X_train)
-X_test_scaled = scaler.transform(X_test)
-print("  [Step 5] Feature Scaling completed using StandardScaler (mean=0, std=1).")
+print("  [Step 3] StandardScaler is wrapped inside scikit-learn Pipelines for KNN and LR")
+print("           so scaling parameters are fitted strictly inside each CV fold (zero leakage).")
 
 
 # ------------------------------------------------------------------------------
-# 5. TASK 2: MODEL IMPLEMENTATION & EXPERIMENTAL SETTINGS
+# 5. TASK 2: MODEL TRAINING, 5-FOLD CV & MULTI-METRIC TUNING (REFIT='f1')
 # ------------------------------------------------------------------------------
 print("\n" + "=" * 80)
-print("TASK 2: MODEL TRAINING & HYPERPARAMETER TUNING")
+print("TASK 2: MODEL BENCHMARKING & LIKE-FOR-LIKE HYPERPARAMETER TUNING")
 print("=" * 80)
+
+cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+cv_scoring = {'roc_auc': 'roc_auc', 'f1': 'f1', 'recall': 'recall'}
 
 results = []
 trained_models = {}
 
-def evaluate_model(model_name, setting_name, y_true, y_pred, y_prob):
-    acc = accuracy_score(y_true, y_pred)
-    prec = precision_score(y_true, y_pred, zero_division=0)
-    rec = recall_score(y_true, y_pred, zero_division=0)
-    f1 = f1_score(y_true, y_pred, zero_division=0)
-    roc_auc = roc_auc_score(y_true, y_prob)
+def evaluate_and_record(model_name, setting_name, estimator, cv_results, best_index=None):
+    y_pred = estimator.predict(X_test)
+    y_prob = estimator.predict_proba(X_test)[:, 1]
+    tn, fp, fn, tp = confusion_matrix(y_test, y_pred).ravel()
+    expected_cost = fn * COST_FN + fp * COST_FP
+
+    if best_index is not None:
+        cv_f1_mean = cv_results['mean_test_f1'][best_index]
+        cv_f1_std = cv_results['std_test_f1'][best_index]
+        cv_auc_mean = cv_results['mean_test_roc_auc'][best_index]
+        cv_auc_std = cv_results['std_test_roc_auc'][best_index]
+    else:
+        cv_f1_mean = cv_results['test_f1'].mean()
+        cv_f1_std = cv_results['test_f1'].std()
+        cv_auc_mean = cv_results['test_roc_auc'].mean()
+        cv_auc_std = cv_results['test_roc_auc'].std()
+
+    acc = accuracy_score(y_test, y_pred)
+    prec = precision_score(y_test, y_pred, zero_division=0)
+    rec = recall_score(y_test, y_pred, zero_division=0)
+    f1 = f1_score(y_test, y_pred, zero_division=0)
+    roc_auc = roc_auc_score(y_test, y_prob)
+    pr_auc = average_precision_score(y_test, y_prob)
 
     results.append({
         'Model': model_name,
         'Setting': setting_name,
+        'CV_F1_Mean': cv_f1_mean,
+        'CV_F1_Std': cv_f1_std,
+        'CV_AUC_Mean': cv_auc_mean,
+        'CV_AUC_Std': cv_auc_std,
         'Accuracy': acc,
         'Precision': prec,
         'Recall': rec,
         'F1-Score': f1,
-        'ROC-AUC': roc_auc
+        'ROC-AUC': roc_auc,
+        'PR-AUC': pr_auc,
+        'TP': tp,
+        'FN': fn,
+        'FP': fp,
+        'TN': tn,
+        'Expected_Cost_USD': expected_cost
     })
-    print(f"  [{setting_name:8s}] {model_name:20s} | Acc: {acc:.4f} | Prec: {prec:.4f} | "
-          f"Rec: {rec:.4f} | F1: {f1:.4f} | AUC: {roc_auc:.4f}")
+    print(f"  [{setting_name:8s}] {model_name:20s} | CV F1: {cv_f1_mean:.4f}±{cv_f1_std:.4f} | "
+          f"CV AUC: {cv_auc_mean:.4f}±{cv_auc_std:.4f} | Test Acc: {acc:.4f} | "
+          f"Prec: {prec:.4f} | Rec: {rec:.4f} | F1: {f1:.4f} | AUC: {roc_auc:.4f} | Cost: ${expected_cost:,}")
+    return y_pred, y_prob
 
 # ------------------------------------------------------------------------------
-# EXPERIMENTAL SETTING 1: BASELINE MODELS (Default Hyperparameters)
+# EXPERIMENTAL SETTING 1: BASELINE MODELS + MAJORITY DUMMY REFERENCE
 # ------------------------------------------------------------------------------
-print("\n--- EXPERIMENTAL SETTING 1: BASELINE MODELS (DEFAULT PARAMETERS) ---")
+print("\n--- EXPERIMENTAL SETTING 1: BASELINE MODELS & DUMMY REFERENCE ---")
 
-# 1. Baseline K-Nearest Neighbors (KNN)
-knn_base = KNeighborsClassifier()
-knn_base.fit(X_train_scaled, y_train)
-y_pred_knn_base = knn_base.predict(X_test_scaled)
-y_prob_knn_base = knn_base.predict_proba(X_test_scaled)[:, 1]
-evaluate_model("KNN", "Baseline", y_test, y_pred_knn_base, y_prob_knn_base)
-trained_models["KNN_Baseline"] = (knn_base, y_pred_knn_base, y_prob_knn_base)
+# 0. Majority-Class Dummy Classifier Baseline
+dummy_base = DummyClassifier(strategy='most_frequent')
+dummy_cv = cross_validate(dummy_base, X_train, y_train, cv=cv, scoring=cv_scoring)
+dummy_base.fit(X_train, y_train)
+y_pred_dum, y_prob_dum = evaluate_and_record("Dummy (Majority)", "Baseline", dummy_base, dummy_cv)
+trained_models["Dummy_Baseline"] = (dummy_base, y_pred_dum, y_prob_dum)
 
-# 2. Baseline Logistic Regression
-lr_base = LogisticRegression(random_state=42, max_iter=1000)
-lr_base.fit(X_train_scaled, y_train)
-y_pred_lr_base = lr_base.predict(X_test_scaled)
-y_prob_lr_base = lr_base.predict_proba(X_test_scaled)[:, 1]
-evaluate_model("Logistic Regression", "Baseline", y_test, y_pred_lr_base, y_prob_lr_base)
-trained_models["LR_Baseline"] = (lr_base, y_pred_lr_base, y_prob_lr_base)
+# 1. Baseline KNN (inside leakage-free Pipeline)
+knn_base = Pipeline([('scaler', StandardScaler()), ('clf', KNeighborsClassifier())])
+knn_base_cv = cross_validate(knn_base, X_train, y_train, cv=cv, scoring=cv_scoring, n_jobs=-1)
+knn_base.fit(X_train, y_train)
+y_pred_knn_b, y_prob_knn_b = evaluate_and_record("KNN", "Baseline", knn_base, knn_base_cv)
+trained_models["KNN_Baseline"] = (knn_base, y_pred_knn_b, y_prob_knn_b)
 
-# 3. Baseline Random Forest
+# 2. Baseline Logistic Regression (inside leakage-free Pipeline)
+lr_base = Pipeline([('scaler', StandardScaler()), ('clf', LogisticRegression(random_state=42, max_iter=1000))])
+lr_base_cv = cross_validate(lr_base, X_train, y_train, cv=cv, scoring=cv_scoring, n_jobs=-1)
+lr_base.fit(X_train, y_train)
+y_pred_lr_b, y_prob_lr_b = evaluate_and_record("Logistic Regression", "Baseline", lr_base, lr_base_cv)
+trained_models["LR_Baseline"] = (lr_base, y_pred_lr_b, y_prob_lr_b)
+
+# 3. Baseline Random Forest (scale-invariant)
 rf_base = RandomForestClassifier(random_state=42)
+rf_base_cv = cross_validate(rf_base, X_train, y_train, cv=cv, scoring=cv_scoring, n_jobs=-1)
 rf_base.fit(X_train, y_train)
-y_pred_rf_base = rf_base.predict(X_test)
-y_prob_rf_base = rf_base.predict_proba(X_test)[:, 1]
-evaluate_model("Random Forest", "Baseline", y_test, y_pred_rf_base, y_prob_rf_base)
-trained_models["RF_Baseline"] = (rf_base, y_pred_rf_base, y_prob_rf_base)
+y_pred_rf_b, y_prob_rf_b = evaluate_and_record("Random Forest", "Baseline", rf_base, rf_base_cv)
+trained_models["RF_Baseline"] = (rf_base, y_pred_rf_b, y_prob_rf_b)
 
 
 # ------------------------------------------------------------------------------
-# EXPERIMENTAL SETTING 2: HYPERPARAMETER TUNED MODELS (5-Fold Stratified CV)
+# EXPERIMENTAL SETTING 2: HYPERPARAMETER TUNING (5-FOLD CV, REFIT='f1')
 # ------------------------------------------------------------------------------
-print("\n--- EXPERIMENTAL SETTING 2: HYPERPARAMETER TUNING (GRID SEARCH CV) ---")
-cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+print("\n--- EXPERIMENTAL SETTING 2: MULTI-METRIC GRID SEARCH CV (REFIT='f1') ---")
 
-# 1. Tuned K-Nearest Neighbors
-print("  [Tuning] K-Nearest Neighbors (GridSearchCV)...")
+# 1. Tuned KNN (Pipeline)
+knn_pipe = Pipeline([('scaler', StandardScaler()), ('clf', KNeighborsClassifier())])
 knn_param_grid = {
-    'n_neighbors': [5, 9, 13, 17, 21],
-    'weights': ['uniform', 'distance'],
-    'metric': ['euclidean', 'manhattan']
+    'clf__n_neighbors': [5, 9, 13, 17, 21],
+    'clf__weights': ['uniform', 'distance'],
+    'clf__metric': ['euclidean', 'manhattan']
 }
-grid_knn = GridSearchCV(KNeighborsClassifier(), knn_param_grid, cv=cv, scoring='roc_auc', n_jobs=-1)
-grid_knn.fit(X_train_scaled, y_train)
+grid_knn = GridSearchCV(knn_pipe, knn_param_grid, cv=cv, scoring=cv_scoring, refit='f1', n_jobs=-1)
+grid_knn.fit(X_train, y_train)
 knn_best = grid_knn.best_estimator_
-y_pred_knn_tuned = knn_best.predict(X_test_scaled)
-y_prob_knn_tuned = knn_best.predict_proba(X_test_scaled)[:, 1]
-evaluate_model("KNN", "Tuned", y_test, y_pred_knn_tuned, y_prob_knn_tuned)
-trained_models["KNN_Tuned"] = (knn_best, y_pred_knn_tuned, y_prob_knn_tuned)
-print(f"           Best KNN Params: {grid_knn.best_params_}")
+y_pred_knn_t, y_prob_knn_t = evaluate_and_record(
+    "KNN", "Tuned", knn_best, grid_knn.cv_results_, grid_knn.best_index_
+)
+trained_models["KNN_Tuned"] = (knn_best, y_pred_knn_t, y_prob_knn_t)
+print(f"           Best KNN Params: {grid_knn.best_params_} | Best CV F1 (best_score_): {grid_knn.best_score_:.4f}")
 
-# 2. Tuned Logistic Regression
-print("  [Tuning] Logistic Regression (GridSearchCV)...")
+# 2. Tuned Logistic Regression (Pipeline)
+lr_pipe = Pipeline([('scaler', StandardScaler()), ('clf', LogisticRegression(random_state=42, max_iter=1000))])
 lr_param_grid = {
-    'C': [0.01, 0.1, 1.0, 10.0],
-    'solver': ['liblinear', 'lbfgs'],
-    'class_weight': [None, 'balanced']
+    'clf__C': [0.01, 0.1, 1.0, 10.0],
+    'clf__solver': ['liblinear', 'lbfgs'],
+    'clf__class_weight': [None, 'balanced']
 }
-grid_lr = GridSearchCV(LogisticRegression(random_state=42, max_iter=1000),
-                       lr_param_grid, cv=cv, scoring='roc_auc', n_jobs=-1)
-grid_lr.fit(X_train_scaled, y_train)
+grid_lr = GridSearchCV(lr_pipe, lr_param_grid, cv=cv, scoring=cv_scoring, refit='f1', n_jobs=-1)
+grid_lr.fit(X_train, y_train)
 lr_best = grid_lr.best_estimator_
-y_pred_lr_tuned = lr_best.predict(X_test_scaled)
-y_prob_lr_tuned = lr_best.predict_proba(X_test_scaled)[:, 1]
-evaluate_model("Logistic Regression", "Tuned", y_test, y_pred_lr_tuned, y_prob_lr_tuned)
-trained_models["LR_Tuned"] = (lr_best, y_pred_lr_tuned, y_prob_lr_tuned)
-print(f"           Best LR Params: {grid_lr.best_params_}")
+y_pred_lr_t, y_prob_lr_t = evaluate_and_record(
+    "Logistic Regression", "Tuned", lr_best, grid_lr.cv_results_, grid_lr.best_index_
+)
+trained_models["LR_Tuned"] = (lr_best, y_pred_lr_t, y_prob_lr_t)
+print(f"           Best LR Params:  {grid_lr.best_params_} | Best CV F1 (best_score_): {grid_lr.best_score_:.4f}")
 
 # 3. Tuned Random Forest
-print("  [Tuning] Random Forest (GridSearchCV)...")
 rf_param_grid = {
     'n_estimators': [100, 200],
     'max_depth': [6, 10, None],
     'min_samples_split': [2, 5],
     'class_weight': [None, 'balanced']
 }
-grid_rf = GridSearchCV(RandomForestClassifier(random_state=42),
-                       rf_param_grid, cv=cv, scoring='roc_auc', n_jobs=-1)
+grid_rf = GridSearchCV(RandomForestClassifier(random_state=42), rf_param_grid,
+                       cv=cv, scoring=cv_scoring, refit='f1', n_jobs=-1)
 grid_rf.fit(X_train, y_train)
 rf_best = grid_rf.best_estimator_
-y_pred_rf_tuned = rf_best.predict(X_test)
-y_prob_rf_tuned = rf_best.predict_proba(X_test)[:, 1]
-evaluate_model("Random Forest", "Tuned", y_test, y_pred_rf_tuned, y_prob_rf_tuned)
-trained_models["RF_Tuned"] = (rf_best, y_pred_rf_tuned, y_prob_rf_tuned)
-print(f"           Best RF Params: {grid_rf.best_params_}")
+y_pred_rf_t, y_prob_rf_t = evaluate_and_record(
+    "Random Forest", "Tuned", rf_best, grid_rf.cv_results_, grid_rf.best_index_
+)
+trained_models["RF_Tuned"] = (rf_best, y_pred_rf_t, y_prob_rf_t)
+print(f"           Best RF Params:  {grid_rf.best_params_} | Best CV F1 (best_score_): {grid_rf.best_score_:.4f}")
 
 
 # ------------------------------------------------------------------------------
-# 6. MODEL COMPARISON, METRICS EXPORT & DIAGNOSTIC VISUALIZATIONS
+# 6. BENCHMARK SUMMARY, THRESHOLD/COST SENSITIVITY & DIAGNOSTIC PLOTS
 # ------------------------------------------------------------------------------
 print("\n" + "=" * 80)
-print("TASK 2: RESULTS SUMMARY & MODEL COMPARISON")
+print("TASK 2: RESULTS SUMMARY, THRESHOLD & COST SENSITIVITY ANALYSIS")
 print("=" * 80)
 
 results_df = pd.DataFrame(results)
 results_df.to_csv("model_comparison_results.csv", index=False)
 print("\n[SUMMARY TABLE: MODEL BENCHMARK COMPARISON]")
-print(results_df.to_string(index=False))
-print("\n[Exported] Saved metrics to 'model_comparison_results.csv'")
+print(results_df[['Model', 'Setting', 'CV_F1_Mean', 'CV_AUC_Mean', 'Accuracy',
+                  'Precision', 'Recall', 'F1-Score', 'ROC-AUC', 'PR-AUC',
+                  'Expected_Cost_USD']].to_string(index=False))
 
-# Figure 5: Confusion Matrices Comparison (Baseline vs. Tuned)
+# Threshold & Cost Sensitivity Analysis for Tuned LR vs. Tuned RF
+threshold_rows = []
+for m_label, key in [("Tuned Logistic Regression", "LR_Tuned"), ("Tuned Random Forest", "RF_Tuned")]:
+    _, _, y_prob = trained_models[key]
+    for thresh in [0.30, 0.40, 0.50, 0.60]:
+        y_hat = (y_prob >= thresh).astype(int)
+        tn, fp, fn, tp = confusion_matrix(y_test, y_hat).ravel()
+        cost = fn * COST_FN + fp * COST_FP
+        threshold_rows.append({
+            'Model': m_label,
+            'Threshold': thresh,
+            'Accuracy': accuracy_score(y_test, y_hat),
+            'Precision': precision_score(y_test, y_hat, zero_division=0),
+            'Recall': recall_score(y_test, y_hat, zero_division=0),
+            'F1-Score': f1_score(y_test, y_hat, zero_division=0),
+            'TP': tp,
+            'FN': fn,
+            'FP': fp,
+            'Expected_Cost_USD': cost
+        })
+
+threshold_df = pd.DataFrame(threshold_rows)
+threshold_df.to_csv("threshold_cost_analysis.csv", index=False)
+print(f"\n[THRESHOLD & COST ANALYSIS] (FN = ${COST_FN}, FP = ${COST_FP}; Dummy Cost = ${374 * COST_FN:,})")
+print(threshold_df.to_string(index=False))
+
+# Figure 5: Confusion Matrices Comparison (Baseline vs. F1-Tuned)
 fig, axes = plt.subplots(2, 3, figsize=(15, 9))
 models_to_plot = [
     ("KNN (Baseline)", "KNN_Baseline"),
     ("Logistic Reg (Baseline)", "LR_Baseline"),
     ("Random Forest (Baseline)", "RF_Baseline"),
-    ("KNN (Tuned)", "KNN_Tuned"),
-    ("Logistic Reg (Tuned)", "LR_Tuned"),
-    ("Random Forest (Tuned)", "RF_Tuned")
+    ("KNN (Tuned - F1)", "KNN_Tuned"),
+    ("Logistic Reg (Tuned - F1)", "LR_Tuned"),
+    ("Random Forest (Tuned - F1)", "RF_Tuned")
 ]
 
 for idx, (title, key) in enumerate(models_to_plot):
-    row = idx // 3
-    col = idx % 3
+    row, col = idx // 3, idx % 3
     _, y_pred, _ = trained_models[key]
     cm = confusion_matrix(y_test, y_pred)
     sns.heatmap(cm, annot=True, fmt='d', cmap='Blues', cbar=False, ax=axes[row, col],
@@ -376,14 +443,14 @@ for idx, (title, key) in enumerate(models_to_plot):
     axes[row, col].set_xticklabels(['No Churn (0)', 'Churn (1)'])
     axes[row, col].set_yticklabels(['No Churn (0)', 'Churn (1)'])
 
-plt.suptitle("Figure 5: Confusion Matrix Comparison Across Models & Settings", fontsize=14, weight='bold')
+plt.suptitle("Figure 5: Confusion Matrix Comparison Across Baseline & F1-Tuned Models", fontsize=14, weight='bold')
 plt.savefig("figures/fig5_confusion_matrices.png", dpi=300)
 plt.close()
 print("      [Saved] figures/fig5_confusion_matrices.png")
 
-# Figure 6: ROC Curves Comparison
-plt.figure(figsize=(9, 6))
-colors = {
+# Figure 6: Side-by-Side ROC Curves & Precision-Recall Curves
+fig, axes = plt.subplots(1, 2, figsize=(15, 6))
+curve_styles = {
     'KNN_Baseline': ('#55A868', '--', 'KNN (Baseline)'),
     'LR_Baseline': ('#4C72B0', '--', 'Logistic Regression (Baseline)'),
     'RF_Baseline': ('#C44E52', '--', 'Random Forest (Baseline)'),
@@ -392,55 +459,95 @@ colors = {
     'RF_Tuned': ('#d62728', '-', 'Random Forest (Tuned)')
 }
 
-for key, (color, linestyle, label) in colors.items():
+# Panel A: ROC Curves
+for key, (color, ls, label) in curve_styles.items():
     _, _, y_prob = trained_models[key]
     fpr, tpr, _ = roc_curve(y_test, y_prob)
     auc_val = roc_auc_score(y_test, y_prob)
-    plt.plot(fpr, tpr, label=f"{label} (AUC = {auc_val:.4f})", color=color, linestyle=linestyle, lw=2)
+    axes[0].plot(fpr, tpr, label=f"{label} (AUC = {auc_val:.4f})", color=color, linestyle=ls, lw=2)
+axes[0].plot([0, 1], [0, 1], 'k:', lw=1.5, label='Dummy / Chance (AUC = 0.5000)')
+axes[0].set_xlim([0.0, 1.0])
+axes[0].set_ylim([0.0, 1.04])
+axes[0].set_xlabel("False Positive Rate (1 - Specificity)", fontsize=11)
+axes[0].set_ylabel("True Positive Rate (Recall)", fontsize=11)
+axes[0].set_title("Receiver Operating Characteristic (ROC) Curves", fontsize=12, weight='bold')
+axes[0].legend(loc="lower right", fontsize=8.8)
 
-plt.plot([0, 1], [0, 1], 'k:', lw=1.5, label='Random Chance (AUC = 0.5000)')
-plt.xlim([0.0, 1.0])
-plt.ylim([0.0, 1.05])
-plt.xlabel("False Positive Rate (1 - Specificity)", fontsize=11)
-plt.ylabel("True Positive Rate (Recall / Sensitivity)", fontsize=11)
-plt.title("Figure 6: Receiver Operating Characteristic (ROC) Curves", fontsize=13, weight='bold')
-plt.legend(loc="lower right", fontsize=10)
-plt.savefig("figures/fig6_roc_curves.png", dpi=300)
+# Panel B: Precision-Recall Curves
+for key, (color, ls, label) in curve_styles.items():
+    _, _, y_prob = trained_models[key]
+    prec_curve, rec_curve, _ = precision_recall_curve(y_test, y_prob)
+    ap_val = average_precision_score(y_test, y_prob)
+    axes[1].plot(rec_curve, prec_curve, label=f"{label} (PR-AUC = {ap_val:.4f})", color=color, linestyle=ls, lw=2)
+axes[1].axhline(y_test.mean(), color='k', linestyle=':', lw=1.5, label=f'Dummy Prevalence ({y_test.mean():.4f})')
+axes[1].set_xlim([0.0, 1.0])
+axes[1].set_ylim([0.0, 1.04])
+axes[1].set_xlabel("Recall (Sensitivity)", fontsize=11)
+axes[1].set_ylabel("Precision", fontsize=11)
+axes[1].set_title("Precision-Recall (PR) Curves", fontsize=12, weight='bold')
+axes[1].legend(loc="lower left", fontsize=8.8)
+
+plt.suptitle("Figure 6: ROC and Precision-Recall Curves Across Models & Settings", fontsize=14, weight='bold')
+plt.savefig("figures/fig6_roc_and_pr_curves.png", dpi=300)
 plt.close()
-print("      [Saved] figures/fig6_roc_curves.png")
+print("      [Saved] figures/fig6_roc_and_pr_curves.png")
 
 
 # ------------------------------------------------------------------------------
-# 7. TASK 3: EXPLAINABILITY (FEATURE IMPORTANCE) & AI ETHICS FAIRNESS AUDIT
+# 7. TASK 3: GINI vs. PERMUTATION IMPORTANCE & EQUALIZED ODDS FAIRNESS AUDIT
 # ------------------------------------------------------------------------------
 print("\n" + "=" * 80)
-print("TASK 3: AI ETHICS AUDIT & FEATURE IMPORTANCE")
+print("TASK 3: EXPLAINABILITY (GINI vs. PERMUTATION) & FAIRNESS AUDIT")
 print("=" * 80)
 
-# 7.1 Figure 7: Feature Importance from Tuned Random Forest Model
-rf_best_model, _, _ = trained_models["RF_Tuned"]
-importances = rf_best_model.feature_importances_
-feature_imp_df = pd.DataFrame({
+# 7.1 Gini Feature Importance vs. Unbiased Test-Set Permutation Importance
+rf_best_model = trained_models["RF_Tuned"][0]
+gini_df = pd.DataFrame({
     'Feature': X.columns,
-    'Importance': importances
-}).sort_values(by='Importance', ascending=False).head(10)
+    'Gini_Importance': rf_best_model.feature_importances_
+}).sort_values(by='Gini_Importance', ascending=False).head(10)
 
-plt.figure(figsize=(10, 5.2))
-sns.barplot(x='Importance', y='Feature', hue='Feature', data=feature_imp_df,
-            palette='viridis', legend=False)
-plt.title("Figure 7: Top 10 Most Important Features (Random Forest Tuned)", fontsize=13, weight='bold')
-plt.xlabel("Mean Decrease in Impurity (Gini Feature Importance)", fontsize=11)
-plt.ylabel("Feature Name", fontsize=11)
+perm_result = permutation_importance(
+    rf_best_model, X_test, y_test, n_repeats=15, random_state=42, scoring='roc_auc', n_jobs=-1
+)
+perm_df = pd.DataFrame({
+    'Feature': X.columns,
+    'Perm_Mean': perm_result.importances_mean,
+    'Perm_Std': perm_result.importances_std
+}).sort_values(by='Perm_Mean', ascending=False).head(10)
+
+print("\n[XAI] Top 10 Features — Gini (MDI):")
+print(gini_df.to_string(index=False))
+print("\n[XAI] Top 10 Features — Test-Set Permutation Importance (ROC-AUC Drop, 15 repeats):")
+print(perm_df.to_string(index=False))
+
+# Figure 7: Side-by-Side Gini vs. Permutation Importance
+fig, axes = plt.subplots(1, 2, figsize=(15, 5.5))
+
+sns.barplot(x='Gini_Importance', y='Feature', hue='Feature', data=gini_df,
+            ax=axes[0], palette='viridis', legend=False)
+axes[0].set_title("Gini Importance (Mean Decrease in Impurity)", fontsize=12, weight='bold')
+axes[0].set_xlabel("Gini Impurity Reduction", fontsize=11)
+axes[0].set_ylabel("Feature Name", fontsize=11)
+
+y_pos = np.arange(len(perm_df))
+colors_perm = sns.color_palette('magma', len(perm_df))
+axes[1].barh(y_pos, perm_df['Perm_Mean'], xerr=perm_df['Perm_Std'],
+             color=colors_perm, capsize=3, alpha=0.9)
+axes[1].set_yticks(y_pos)
+axes[1].set_yticklabels(perm_df['Feature'])
+axes[1].invert_yaxis()
+axes[1].set_title("Test-Set Permutation Importance (15 Repeats)", fontsize=12, weight='bold')
+axes[1].set_xlabel("Mean ROC-AUC Decrease (± 1 SD)", fontsize=11)
+axes[1].set_ylabel("")
+
+plt.suptitle("Figure 7: Gini vs. Permutation Feature Importance (Tuned Random Forest)", fontsize=14, weight='bold')
 plt.savefig("figures/fig7_feature_importance.png", dpi=300)
 plt.close()
 print("      [Saved] figures/fig7_feature_importance.png")
 
-print("\n[INFO] Top 10 Most Predictive Features for Churn:")
-for _, r in feature_imp_df.iterrows():
-    print(f"       - {r['Feature']:38s}: {r['Importance']:.4f}")
-
-# 7.2 AI Ethics: Demographic Subgroup Fairness Audit (Rates, TPR & FPR)
-print("\n[ETHICS AUDIT] Evaluating Model Fairness across Demographic Subgroups...")
+# 7.2 AI Ethics: Demographic Parity & Equalized Odds (TPR & FPR) Subgroup Audit
+print("\n[ETHICS AUDIT] Evaluating Demographic Parity & Equalized Odds (Tuned RF)...")
 test_subgroup = df.loc[X_test.index].copy()
 test_subgroup['Actual_Churn'] = y_test
 test_subgroup['Pred_Churn'] = trained_models["RF_Tuned"][1]
@@ -464,60 +571,44 @@ senior_stats = compute_subgroup_fairness(
 )
 gender_stats = compute_subgroup_fairness(test_subgroup, 'gender')
 
-print("\nDemographic Fairness Audit Table (Senior Citizen Status):")
+print("\nDemographic Fairness & Equalized Odds Audit (Senior Citizen Status):")
 print(senior_stats.to_string(index=False))
-print("\nDemographic Fairness Audit Table (Gender):")
+print("\nDemographic Fairness & Equalized Odds Audit (Gender):")
 print(gender_stats.to_string(index=False))
 
-# Figure 8: Fairness Audit Visualization (y-axis extended to 0.85, clean legend, bar labels)
-fig, axes = plt.subplots(1, 2, figsize=(13.5, 5.5))
+# Figure 8: Fairness Audit Visualization (Actual, Predicted, TPR & FPR — no clipping/overlap)
+fig, axes = plt.subplots(1, 2, figsize=(14.5, 5.6))
+metric_cols = ['Actual_Churn_Rate', 'Predicted_Churn_Rate', 'TPR_Recall', 'FPR']
+metric_labels = {
+    'Actual_Churn_Rate': 'Actual Churn',
+    'Predicted_Churn_Rate': 'Predicted Churn',
+    'TPR_Recall': 'TPR (Recall)',
+    'FPR': 'FPR'
+}
+bar_palette = ['#4C72B0', '#C44E52', '#55A868', '#DD8452']
 
-senior_melted = senior_stats.melt(
-    id_vars='SeniorCitizen',
-    value_vars=['Actual_Churn_Rate', 'Predicted_Churn_Rate'],
-    var_name='Metric', value_name='Rate'
-)
-senior_melted['Metric'] = senior_melted['Metric'].replace({
-    'Actual_Churn_Rate': 'Actual Churn Rate',
-    'Predicted_Churn_Rate': 'Predicted Churn Rate'
-})
+for ax, stats_df, col, xlabel, title in [
+    (axes[0], senior_stats, 'SeniorCitizen', 'Senior Citizen Status', 'Fairness Metrics by Senior Citizen Status'),
+    (axes[1], gender_stats, 'gender', 'Gender', 'Fairness Metrics by Gender')
+]:
+    melted = stats_df.melt(id_vars=col, value_vars=metric_cols, var_name='Metric', value_name='Rate')
+    melted['Metric'] = melted['Metric'].replace(metric_labels)
+    sns.barplot(x=col, y='Rate', hue='Metric', data=melted, ax=ax, palette=bar_palette)
+    ax.set_title(title, fontsize=12, weight='bold')
+    ax.set_xlabel(xlabel, fontsize=11)
+    ax.set_ylabel("Proportion / Rate", fontsize=11)
+    ax.set_ylim(0, 1.08)
+    ax.legend(title="", loc="upper left", ncol=2, frameon=True, fontsize=9)
+    for container in ax.containers:
+        ax.bar_label(container, fmt=lambda v: f"{v * 100:.1f}%", padding=3, fontsize=8.5, weight='bold')
 
-sns.barplot(x='SeniorCitizen', y='Rate', hue='Metric', data=senior_melted,
-            ax=axes[0], palette=['#4C72B0', '#C44E52'])
-axes[0].set_title("Actual vs. Predicted Churn by Senior Citizen Status", fontsize=12, weight='bold')
-axes[0].set_xlabel("Senior Citizen Status", fontsize=11)
-axes[0].set_ylabel("Churn Proportion", fontsize=11)
-axes[0].set_ylim(0, 0.85)
-axes[0].legend(title="", loc="upper left", frameon=True)
-for container in axes[0].containers:
-    axes[0].bar_label(container, fmt=lambda v: f"{v * 100:.1f}%", padding=3, fontsize=10, weight='bold')
-
-gender_melted = gender_stats.melt(
-    id_vars='gender',
-    value_vars=['Actual_Churn_Rate', 'Predicted_Churn_Rate'],
-    var_name='Metric', value_name='Rate'
-)
-gender_melted['Metric'] = gender_melted['Metric'].replace({
-    'Actual_Churn_Rate': 'Actual Churn Rate',
-    'Predicted_Churn_Rate': 'Predicted Churn Rate'
-})
-
-sns.barplot(x='gender', y='Rate', hue='Metric', data=gender_melted,
-            ax=axes[1], palette=['#4C72B0', '#C44E52'])
-axes[1].set_title("Actual vs. Predicted Churn by Gender", fontsize=12, weight='bold')
-axes[1].set_xlabel("Gender", fontsize=11)
-axes[1].set_ylabel("Churn Proportion", fontsize=11)
-axes[1].set_ylim(0, 0.85)
-axes[1].legend(title="", loc="upper left", frameon=True)
-for container in axes[1].containers:
-    axes[1].bar_label(container, fmt=lambda v: f"{v * 100:.1f}%", padding=3, fontsize=10, weight='bold')
-
-plt.suptitle("Figure 8: AI Ethics & Fairness Audit across Demographic Subgroups", fontsize=14, weight='bold')
+plt.suptitle("Figure 8: AI Ethics — Demographic Parity & Equalized Odds Audit (Tuned RF)", fontsize=14, weight='bold')
 plt.savefig("figures/fig8_ethics_fairness_audit.png", dpi=300)
 plt.close()
 print("      [Saved] figures/fig8_ethics_fairness_audit.png")
 
 print("\n" + "=" * 80)
 print("MACHINE LEARNING PIPELINE COMPLETED SUCCESSFULLY!")
-print("All 8 figures saved in 'figures/' and metrics saved in 'model_comparison_results.csv'.")
+print("Figures saved in 'figures/' | Metrics saved in 'model_comparison_results.csv'")
+print("and 'threshold_cost_analysis.csv'.")
 print("=" * 80)
