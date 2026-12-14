@@ -4,12 +4,12 @@ MACHINE LEARNING COURSEWORK: BINARY CLASSIFICATION FOR TELCO CUSTOMER CHURN
 ================================================================================
 Student: Dinushi Hasangika (Python 3.14.3 / scikit-learn 1.9.0)
 Dataset: Telco Customer Churn (IBM Sample Dataset via Kaggle)
-Models: Dummy (Majority), KNN, Logistic Regression (LR), Random Forest (RF)
+Models: Dummy (No-Action & Flag-All), KNN, Logistic Regression, Random Forest
 Tasks Covered:
-  - Task 1: Data Quality Audit, Chi-Square/Cramer's V, EDA & Correlation Heatmap
-  - Task 2: Leakage-Free Pipeline Preprocessing, 5-Fold Stratified CV, Expanded
-            F1-Aligned Tuning, OOF Cost-Optimal Thresholding, 70/30 Split Check,
-            ROC / PR / Calibration Curves
+  - Task 1: Data Quality Audit, Mann-Whitney U, Chi-Square/Cramer's V & EDA
+  - Task 2: Leakage-Free Pipelines, 5-Fold Stratified CV, Expanded F1 Tuning,
+            Paired Bootstrap Tests, OOF Cost Thresholding, Top-K Lift,
+            70/30 Split Check & Isotonic Calibration
   - Task 3: Gini vs. Permutation Importance, LR Standardized Odds Ratios,
             Bootstrap Fairness Audit (95% CI), Protected-Attribute Ablation,
             and OOF Per-Group Equalized-Odds Post-Processing Mitigation
@@ -22,9 +22,9 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
-from scipy.stats import chi2_contingency
+from scipy.stats import chi2_contingency, mannwhitneyu
 
-from sklearn.calibration import calibration_curve
+from sklearn.calibration import CalibratedClassifierCV, calibration_curve
 from sklearn.dummy import DummyClassifier
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.inspection import permutation_importance
@@ -126,9 +126,12 @@ for col in continuous_cols:
     q1, med, q3 = df[col].quantile([0.25, 0.50, 0.75])
     iqr = q3 - q1
     n_out = int(((df[col] < q1 - 1.5 * iqr) | (df[col] > q3 + 1.5 * iqr)).sum())
+    g1 = df.loc[df["Churn"] == "Yes", col]
+    g0 = df.loc[df["Churn"] == "No", col]
+    u_stat, u_p = mannwhitneyu(g1, g0, alternative="two-sided")
     print(
-        f"        {col:15s} | Min:{df[col].min():6.2f} | Med:{med:7.2f} | "
-        f"Max:{df[col].max():7.2f} | IQR Outliers: {n_out}"
+        f"        {col:15s} | Med:{med:7.2f} | Outliers:{n_out} | "
+        f"MW-U={u_stat:,.0f}, p={u_p:.2e}"
     )
 
 # 3.3 Chi-square & Cramer's V for categorical predictors vs. Churn
@@ -356,13 +359,21 @@ def evaluate_model(name, setting, est, cv_res, best_idx=None):
     return y_pred, y_prob
 
 
-# Setting 1: Dummy + Baseline models (StandardScaler inside Pipeline for KNN/LR)
+# Setting 1: Trivial Baselines (No-Action & Flag-All) + Default Classifiers
 dummy_base = DummyClassifier(strategy="most_frequent")
 dummy_cv = cross_validate(dummy_base, X_train, y_train, cv=cv, scoring=cv_scoring)
 dummy_base.fit(X_train, y_train)
 trained_models["Dummy_Baseline"] = (
     dummy_base,
-    *evaluate_model("Dummy (Majority)", "Baseline", dummy_base, dummy_cv),
+    *evaluate_model("Dummy (No Action)", "Baseline", dummy_base, dummy_cv),
+)
+
+dummy_all = DummyClassifier(strategy="constant", constant=1)
+dummy_all_cv = cross_validate(dummy_all, X_train, y_train, cv=cv, scoring=cv_scoring)
+dummy_all.fit(X_train, y_train)
+trained_models["Dummy_FlagAll"] = (
+    dummy_all,
+    *evaluate_model("Dummy (Flag All)", "Baseline", dummy_all, dummy_all_cv),
 )
 
 knn_base = Pipeline([("scaler", StandardScaler()), ("clf", KNeighborsClassifier())])
@@ -514,7 +525,8 @@ print(
 # 6. LEAKAGE-FREE OUT-OF-FOLD THRESHOLD SELECTION (0.10-0.60) & DIAGNOSTICS
 # ------------------------------------------------------------------------------
 thresholds = np.round(np.arange(0.10, 0.61, 0.05), 2)
-dummy_test_cost = int(y_test.sum()) * COST_FN
+dummy_noact_cost = int(y_test.sum()) * COST_FN
+dummy_all_cost = len(y_test) * COST_OFFER
 oof_rows = []
 oof_best_t = {}
 oof_probs_cache = {}
@@ -570,8 +582,83 @@ pd.DataFrame(oof_rows).to_csv("oof_threshold_curve.csv", index=False)
 test_opt_df = pd.DataFrame(test_opt_rows)
 test_opt_df.to_csv("threshold_cost_analysis.csv", index=False)
 
-print(f"\n[OOF THRESHOLD OPTIMIZATION] Dummy Test Cost = ${dummy_test_cost:,}")
+print(
+    f"\n[OOF THRESHOLD OPTIMIZATION] No-Action=${dummy_noact_cost:,} | "
+    f"Flag-All=${dummy_all_cost:,}"
+)
 print(test_opt_df.to_string(index=False))
+
+# 6.2 Paired Bootstrap (2,000 resamples): Tuned RF vs. Tuned LR
+rng_b = np.random.default_rng(42)
+yt_np = y_test.values
+p_lr_np = trained_models["LR_Tuned"][2]
+p_rf_np = trained_models["RF_Tuned"][2]
+t_lr_star = oof_best_t["LR_Tuned"]
+t_rf_star = oof_best_t["RF_Tuned"]
+b_f1, b_auc, b_cost = [], [], []
+for _ in range(2000):
+    bi = rng_b.integers(0, len(yt_np), size=len(yt_np))
+    yb = yt_np[bi]
+    if yb.sum() == 0 or yb.sum() == len(yb):
+        continue
+    plb, prb = p_lr_np[bi], p_rf_np[bi]
+    b_f1.append(
+        f1_score(yb, (prb >= 0.5).astype(int)) - f1_score(yb, (plb >= 0.5).astype(int))
+    )
+    b_auc.append(roc_auc_score(yb, prb) - roc_auc_score(yb, plb))
+    pred_lr_b = (plb >= t_lr_star).astype(int)
+    pred_rf_b = (prb >= t_rf_star).astype(int)
+    fn_lr = int(((yb == 1) & (pred_lr_b == 0)).sum())
+    fn_rf = int(((yb == 1) & (pred_rf_b == 0)).sum())
+    c_lr_b = fn_lr * COST_FN + int(pred_lr_b.sum()) * COST_OFFER
+    c_rf_b = fn_rf * COST_FN + int(pred_rf_b.sum()) * COST_OFFER
+    b_cost.append(c_lr_b - c_rf_b)
+
+print("\n[PAIRED BOOTSTRAP (2,000 RESAMPLES): TUNED RF vs. TUNED LR]")
+for lbl_b, arr_b in [
+    ("RF - LR F1 @0.50", np.array(b_f1)),
+    ("RF - LR ROC-AUC ", np.array(b_auc)),
+    ("LR@t* - RF@t* $ ", np.array(b_cost)),
+]:
+    lo, hi = np.percentile(arr_b, [2.5, 97.5])
+    p2 = 2.0 * min(float((arr_b <= 0).mean()), float((arr_b >= 0).mean()))
+    print(
+        f"  {lbl_b}: mean={arr_b.mean():+.4f} | "
+        f"95% CI=[{lo:+.4f}, {hi:+.4f}] | p={p2:.3f}"
+    )
+
+# 6.3 Capped-Outreach Lift (Top 5%, 10%, 20%) & High-Score Range Check
+print(
+    f"\n[SCORE RANGE] Tuned LR max P={p_lr_np.max():.4f} (n>0.85: "
+    f"{int((p_lr_np > 0.85).sum())}) | Tuned RF max P={p_rf_np.max():.4f} "
+    f"(n>0.85: {int((p_rf_np > 0.85).sum())})"
+)
+base_rate = float(yt_np.mean())
+for m_lbl, probs_m in [("Tuned LR", p_lr_np), ("Tuned RF", p_rf_np)]:
+    order = np.argsort(-probs_m)
+    for frac in (0.05, 0.10, 0.20):
+        k_top = int(round(len(yt_np) * frac))
+        cut_k = float(probs_m[order[k_top - 1]])
+        prec_k = float(yt_np[order[:k_top]].mean())
+        rec_k = float(yt_np[order[:k_top]].sum() / yt_np.sum())
+        print(
+            f"  {m_lbl} Top {int(frac * 100):2d}% (n={k_top:3d}, P>={cut_k:.3f}): "
+            f"Prec={prec_k:.1%}, Rec={rec_k:.1%}, Lift={prec_k / base_rate:.2f}x"
+        )
+
+# 6.4 5-Fold Isotonic Calibration Check (Brier Score Before vs. After)
+cal_lr = CalibratedClassifierCV(trained_models["LR_Tuned"][0], method="isotonic", cv=5)
+cal_lr.fit(X_train, y_train)
+p_lr_cal = cal_lr.predict_proba(X_test)[:, 1]
+cal_rf = CalibratedClassifierCV(trained_models["RF_Tuned"][0], method="isotonic", cv=5)
+cal_rf.fit(X_train, y_train)
+p_rf_cal = cal_rf.predict_proba(X_test)[:, 1]
+b_lr_0, b_lr_1 = brier_score_loss(y_test, p_lr_np), brier_score_loss(y_test, p_lr_cal)
+b_rf_0, b_rf_1 = brier_score_loss(y_test, p_rf_np), brier_score_loss(y_test, p_rf_cal)
+print(
+    f"\n[ISOTONIC CALIBRATION] Tuned LR Brier: {b_lr_0:.4f} -> {b_lr_1:.4f} | "
+    f"Tuned RF Brier: {b_rf_0:.4f} -> {b_rf_1:.4f}"
+)
 
 # Figure 5: Confusion matrices comparison (at default 0.50 cutoff)
 fig, axes = plt.subplots(2, 3, figsize=(15, 8.8))
@@ -668,6 +755,19 @@ axes[1].set_xlabel("Recall (Sensitivity)")
 axes[1].set_ylabel("Precision")
 axes[1].legend(loc="lower left", fontsize=8.3)
 
+frac_rf_cal, mean_rf_cal = calibration_curve(
+    y_test, p_rf_cal, n_bins=8, strategy="uniform"
+)
+axes[2].plot(
+    mean_rf_cal,
+    frac_rf_cal,
+    marker="s",
+    ms=4.5,
+    label=f"RF (Isotonic, Brier={brier_score_loss(y_test, p_rf_cal):.3f})",
+    color="#9467bd",
+    ls="-.",
+    lw=1.9,
+)
 axes[2].plot([0, 1], [0, 1], "k:", lw=1.4, label="Perfect Calibration")
 axes[2].set_title("Calibration Curves (Reliability)", weight="bold")
 axes[2].set_xlabel("Mean Predicted Probability")
